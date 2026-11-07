@@ -5,6 +5,7 @@
 - [MAS](../README.md)
 - [Документация](README.md)
 - [Архитектура](ARCHITECTURE.md)
+- [Спайк захвата звука](SPIKE-AUDIO.md)
 - [Дорожная карта](ROADMAP.md)
 
 ## Процесс

@@ -10,6 +10,8 @@ build/
 npm-debug.log*
 run.log
 install.log
+spike-out.log
+spike-err.log
 
 # Секреты
 .env

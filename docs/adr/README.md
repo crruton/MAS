@@ -19,3 +19,4 @@ ADR фиксируют решения, которые дорого менять:
 | [0001](0001-arhitektura-electron-i-sidecar.md) | Electron-оболочка и Python-sidecar | accepted | 2026-11-07 |
 | [0002](0002-lokalnaya-rasshifrovka.md) | Локальная расшифровка через faster-whisper | accepted | 2026-11-07 |
 | [0003](0003-dva-kanala-vmesto-diarizacii.md) | Два канала вместо диаризации на первом этапе | accepted | 2026-11-07 |
+| [0004](0004-obshchij-audiocontext.md) | Один общий AudioContext на оба канала | accepted | 2026-11-07 |

@@ -10,6 +10,7 @@ MAS — My automated speechkit. Второе чтение — My artificial inte
 
 - [Оглавление](SUMMARY.md) — все страницы.
 - [Архитектура](ARCHITECTURE.md) — из чего состоит система.
+- [Спайк захвата звука](SPIKE-AUDIO.md) — результаты этапа 1.
 - [Дорожная карта](ROADMAP.md) — этапы и оценки.
 - [ADR — решения](adr/README.md) — реестр архитектурных решений.
 

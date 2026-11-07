@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <title>MAS — спайк захвата звука</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>MAS — спайк захвата звука</h1>
+      <p class="sub">Этап 1. Проверяем два канала: микрофон и системный звук.</p>
+    </header>
+
+    <section class="panel">
+      <div class="row">
+        <button id="start" class="primary">Начать запись</button>
+        <button id="stop" disabled>Остановить</button>
+        <span id="timer" class="timer">0.0 с</span>
+      </div>
+      <div class="row">
+        <label for="seconds">Длительность автотеста, с</label>
+        <input id="seconds" type="number" value="10" min="3" max="120" />
+      </div>
+      <div class="row">
+        <label for="mic-device">Микрофон</label>
+        <select id="mic-device">
+          <option value="">по умолчанию</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="meters">
+      <div class="meter">
+        <h2>Микрофон</h2>
+        <div class="bar"><div id="mic-level" class="fill"></div></div>
+        <p id="mic-info" class="info">не запущен</p>
+      </div>
+      <div class="meter">
+        <h2>Системный звук</h2>
+        <div class="bar"><div id="system-level" class="fill system"></div></div>
+        <p id="system-info" class="info">не запущен</p>
+      </div>
+    </section>
+
+    <section class="log">
+      <h2>Журнал</h2>
+      <pre id="log"></pre>
+    </section>
+
+    <script src="renderer.js"></script>
+  </body>
+</html>

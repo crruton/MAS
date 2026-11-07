@@ -5,12 +5,19 @@
   "description": "MAS — My automated speechkit. Local meeting recorder, transcriber and note taker",
   "license": "MIT",
   "author": "crruton",
+  "main": "electron/main.js",
   "repository": {
     "type": "git",
     "url": "https://github.com/crruton/MAS.git"
   },
   "scripts": {
+    "start": "electron .",
+    "spike": "electron . --auto-test",
+    "analyze": "node scripts/analyze-sync.mjs",
     "docs:check": "node scripts/check-docs.mjs"
+  },
+  "devDependencies": {
+    "electron": "^38.0.0"
   },
   "engines": {
     "node": ">=20"

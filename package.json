@@ -1,0 +1,18 @@
+{
+  "name": "mas",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MAS — My automated speechkit. Local meeting recorder, transcriber and note taker",
+  "license": "MIT",
+  "author": "crruton",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/crruton/MAS.git"
+  },
+  "scripts": {
+    "docs:check": "node scripts/check-docs.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

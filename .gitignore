@@ -1,0 +1,60 @@
+# Зависимости
+node_modules/
+dist/
+out/
+release/
+build/
+
+# Логи
+*.log
+npm-debug.log*
+run.log
+install.log
+
+# Секреты
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+settings.json
+sessions.json
+*.token
+
+# Модели и аудио: большие файлы, не место в git
+models/
+*.bin
+*.gguf
+*.onnx
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.flac
+recordings/
+transcripts/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Редакторы и ОС
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Локальные индексы и агентские файлы
+.repowise/
+.claude/
+.mai-code/

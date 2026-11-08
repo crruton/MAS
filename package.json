@@ -14,7 +14,12 @@
     "start": "electron .",
     "spike": "electron . --auto-test",
     "analyze": "node scripts/analyze-sync.mjs",
-    "docs:check": "node scripts/check-docs.mjs"
+    "docs:check": "node scripts/check-docs.mjs",
+    "sidecar": "python -m mas_sidecar.server",
+    "sidecar:install": "python -m pip install -r sidecar/requirements-dev.txt",
+    "sidecar:test": "python -m pytest sidecar/tests -q",
+    "asr:check": "python scripts/check-asr.py",
+    "speech": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-speech.ps1"
   },
   "devDependencies": {
     "electron": "^38.0.0"

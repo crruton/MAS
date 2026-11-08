@@ -3,16 +3,40 @@
   <head>
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
-    <title>MAS — спайк захвата звука</title>
+    <title>MAS</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
     <header>
-      <h1>MAS — спайк захвата звука</h1>
-      <p class="sub">Этап 1. Проверяем два канала: микрофон и системный звук.</p>
+      <div>
+        <h1>MAS</h1>
+        <p class="sub">My automated speechkit. Запись, расшифровка, заметки.</p>
+      </div>
+      <div id="sidecar-badge" class="badge">sidecar: проверка…</div>
     </header>
 
     <section class="panel">
+      <div class="row">
+        <label for="model">Модель расшифровки</label>
+        <select id="model" class="grow">
+          <option value="">загрузка…</option>
+        </select>
+        <button id="reload-models" title="Обновить список моделей">↻</button>
+      </div>
+      <p id="model-hint" class="hint"></p>
+
+      <div class="row">
+        <label for="title">Название встречи</label>
+        <input id="title" type="text" class="grow" placeholder="например, планёрка 7 ноября" />
+      </div>
+
+      <div class="row">
+        <label for="mic-device">Микрофон</label>
+        <select id="mic-device" class="grow">
+          <option value="">по умолчанию</option>
+        </select>
+      </div>
+
       <div class="row">
         <button id="start" class="primary">Начать запись</button>
         <button id="stop" disabled>Остановить</button>
@@ -21,12 +45,6 @@
       <div class="row">
         <label for="seconds">Длительность автотеста, с</label>
         <input id="seconds" type="number" value="10" min="3" max="120" />
-      </div>
-      <div class="row">
-        <label for="mic-device">Микрофон</label>
-        <select id="mic-device">
-          <option value="">по умолчанию</option>
-        </select>
       </div>
     </section>
 
@@ -40,6 +58,26 @@
         <h2>Системный звук</h2>
         <div class="bar"><div id="system-level" class="fill system"></div></div>
         <p id="system-info" class="info">не запущен</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="row">
+        <h2 class="section-title">Расшифровка</h2>
+        <span id="transcript-status" class="hint"></span>
+      </div>
+      <div id="transcript" class="transcript">
+        <p class="empty">Расшифровка появится после остановки записи.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="row">
+        <h2 class="section-title">Встречи</h2>
+        <input id="search" type="search" class="grow" placeholder="поиск по расшифровкам" />
+      </div>
+      <div id="recordings" class="recordings">
+        <p class="empty">Записей пока нет.</p>
       </div>
     </section>
 

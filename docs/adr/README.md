@@ -20,3 +20,4 @@ ADR фиксируют решения, которые дорого менять:
 | [0002](0002-lokalnaya-rasshifrovka.md) | Локальная расшифровка через faster-whisper | accepted | 2026-11-07 |
 | [0003](0003-dva-kanala-vmesto-diarizacii.md) | Два канала вместо диаризации на первом этапе | accepted | 2026-11-07 |
 | [0004](0004-obshchij-audiocontext.md) | Один общий AudioContext на оба канала | accepted | 2026-11-07 |
+| [0005](0005-edinyj-reestr-modelej.md) | Единый реестр моделей: локальные и облачные | accepted | 2026-11-08 |

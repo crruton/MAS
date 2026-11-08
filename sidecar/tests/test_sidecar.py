@@ -1,0 +1,250 @@
+"""Тесты sidecar: реестр моделей, слияние каналов, хранилище, HTTP."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from mas_sidecar.models import DEFAULT_MODEL_ID, get_model, list_models
+from mas_sidecar.server import create_app
+from mas_sidecar.store import Store
+from mas_sidecar.types import AsrResult, AsrSegment, merge_channels
+
+
+# --- Реестр моделей ---
+
+def test_models_include_local_and_api():
+    """В списке есть и локальные, и облачные модели."""
+    models = list_models()
+    kinds = {spec.kind for spec in models}
+    assert kinds == {"local", "api"}
+
+
+def test_default_model_is_local():
+    """Модель по умолчанию локальная: приватность важнее качества."""
+    assert get_model(DEFAULT_MODEL_ID).kind == "local"
+
+
+def test_unknown_model_raises():
+    with pytest.raises(KeyError):
+        get_model("нет-такой-модели")
+
+
+def test_api_models_have_key_env():
+    """У каждой облачной модели указана переменная с ключом."""
+    for spec in list_models():
+        if spec.kind == "api":
+            assert spec.key_env, f"{spec.id}: нет key_env"
+
+
+def test_local_models_have_size():
+    """У каждой локальной модели указан размер: пользователь должен знать цену."""
+    for spec in list_models():
+        if spec.kind == "local":
+            assert spec.size_mb, f"{spec.id}: нет size_mb"
+
+
+# --- Слияние каналов ---
+
+def test_merge_sorts_by_time():
+    mic = AsrResult(
+        channel="mic",
+        segments=[AsrSegment(text="второй", start=2.0, end=3.0, channel="mic")],
+    )
+    system = AsrResult(
+        channel="system",
+        segments=[AsrSegment(text="первый", start=0.0, end=1.0, channel="system")],
+    )
+    merged = merge_channels([mic, system])
+    assert [s.text for s in merged] == ["первый", "второй"]
+
+
+def test_merge_resolves_overlap_by_duration():
+    """При пересечении побеждает более длинный сегмент."""
+    mic = AsrResult(
+        channel="mic",
+        segments=[AsrSegment(text="короткий", start=0.0, end=1.0, channel="mic")],
+    )
+    system = AsrResult(
+        channel="system",
+        segments=[AsrSegment(text="длинный", start=0.5, end=3.0, channel="system")],
+    )
+    merged = merge_channels([mic, system])
+    assert len(merged) == 1
+    assert merged[0].text == "длинный"
+
+
+def test_merge_keeps_non_overlapping():
+    mic = AsrResult(
+        channel="mic",
+        segments=[AsrSegment(text="а", start=0.0, end=1.0, channel="mic")],
+    )
+    system = AsrResult(
+        channel="system",
+        segments=[AsrSegment(text="б", start=1.5, end=2.5, channel="system")],
+    )
+    merged = merge_channels([mic, system])
+    assert len(merged) == 2
+
+
+def test_merge_empty():
+    assert merge_channels([]) == []
+
+
+# --- Хранилище ---
+
+@pytest.fixture()
+def store(tmp_path):
+    instance = Store(tmp_path / "test.db", tmp_path / "audio")
+    yield instance
+    instance.close()
+
+
+def test_store_create_and_get(store):
+    recording = store.create_recording("Встреча", "small")
+    loaded = store.get_recording(recording.id)
+    assert loaded is not None
+    assert loaded.title == "Встреча"
+    assert loaded.status == "recording"
+
+
+def test_store_segments_and_search(store):
+    recording = store.create_recording("Планёрка", "small")
+    segments = [
+        AsrSegment(text="обсудили бюджет проекта", start=0.0, end=2.0, channel="mic"),
+        AsrSegment(text="сроки сдвигаются", start=2.0, end=4.0, channel="system"),
+    ]
+    store.add_segments(recording.id, segments)
+
+    found = store.search("бюджет")
+    assert len(found) == 1
+    assert "бюджет" in found[0]["text"]
+
+
+def test_store_delete_removes_segments(store):
+    recording = store.create_recording("Удалить", "small")
+    store.add_segments(
+        recording.id,
+        [AsrSegment(text="текст", start=0.0, end=1.0, channel="mic")],
+    )
+    store.delete_recording(recording.id)
+    assert store.get_recording(recording.id) is None
+    assert store.get_segments(recording.id) == []
+
+
+def test_store_note(store):
+    recording = store.create_recording("Заметки", "small")
+    store.save_note(recording.id, "# Итоги\n\nВсё хорошо.")
+    assert store.get_note(recording.id).startswith("# Итоги")
+
+
+# --- HTTP ---
+
+@pytest.fixture()
+def client(tmp_path):
+    app = create_app(tmp_path)
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def test_health(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["protocol"] == 1
+
+
+def test_models_endpoint_lists_both_kinds(client):
+    response = client.get("/models")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["local_count"] > 0
+    assert body["api_count"] > 0
+    kinds = {item["kind"] for item in body["models"]}
+    assert kinds == {"local", "api"}
+
+
+def test_models_marks_missing_key(client, monkeypatch):
+    """Без ключа облачная модель остаётся в списке, но помечена недоступной."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    body = client.get("/models").json()
+    openai = [m for m in body["models"] if m["provider"] == "openai"]
+    assert openai
+    assert all(not m["available"] for m in openai)
+    assert all("OPENAI_API_KEY" in (m["unavailable_reason"] or "") for m in openai)
+
+
+def test_models_marks_available_with_key(client, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    body = client.get("/models").json()
+    openai = [m for m in body["models"] if m["provider"] == "openai"]
+    assert all(m["available"] for m in openai)
+
+
+def test_create_recording_rejects_unknown_model(client):
+    response = client.post("/recordings", json={"title": "x", "model_id": "нет"})
+    assert response.status_code == 400
+
+
+def test_chunk_and_stop_without_signal(client, monkeypatch):
+    """Запись без звука завершается, но не падает.
+
+    Провайдер подменён: тест не должен скачивать модель на 484 МБ.
+    """
+    from mas_sidecar import server as server_module
+    from mas_sidecar.types import AsrResult
+
+    class FakeProvider:
+        def transcribe(self, samples, sample_rate, channel):
+            return AsrResult(channel=channel, segments=[], model_id="fake")
+
+    monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: FakeProvider())
+
+    created = client.post("/recordings", json={"title": "тишина", "model_id": "small"}).json()
+    recording_id = created["id"]
+
+    silence = np.zeros(4800, dtype=np.int16).tobytes()
+    response = client.post(f"/recordings/{recording_id}/chunk?channel=mic", content=silence)
+    assert response.status_code == 200
+    assert response.json()["accepted"] == 4800
+
+    stopped = client.post(f"/recordings/{recording_id}/stop")
+    assert stopped.status_code == 200
+    body = stopped.json()
+    assert body["id"] == recording_id
+    assert body["duration"] == pytest.approx(0.1, abs=0.01)
+    assert body["status"] == "done"
+
+
+def test_stop_twice_conflicts(client, monkeypatch):
+    from mas_sidecar import server as server_module
+    from mas_sidecar.types import AsrResult
+
+    class FakeProvider:
+        def transcribe(self, samples, sample_rate, channel):
+            return AsrResult(channel=channel, segments=[], model_id="fake")
+
+    monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: FakeProvider())
+
+    created = client.post("/recordings", json={"title": "x", "model_id": "small"}).json()
+    recording_id = created["id"]
+    assert client.post(f"/recordings/{recording_id}/stop").status_code == 200
+    assert client.post(f"/recordings/{recording_id}/stop").status_code == 409
+
+
+def test_chunk_unknown_recording(client):
+    response = client.post("/recordings/нет/chunk?channel=mic", content=b"\x00\x00")
+    assert response.status_code == 404
+
+
+def test_search_endpoint(client):
+    created = client.post("/recordings", json={"title": "поиск", "model_id": "small"}).json()
+    recording_id = created["id"]
+    client.app.state.store.add_segments(
+        recording_id,
+        [AsrSegment(text="квартальный отчёт готов", start=0.0, end=1.0, channel="mic")],
+    )
+    body = client.get("/search", params={"q": "отчёт"}).json()
+    assert len(body["results"]) == 1

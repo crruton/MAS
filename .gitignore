@@ -39,6 +39,21 @@ models/
 recordings/
 transcripts/
 
+# Данные sidecar: база и аудио
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Временные файлы проверок
+asr-check.txt
+asr-small.txt
+asr-api.txt
+db-check.txt
+sidecar-out.log
+sidecar-err.log
+
 # Python
 __pycache__/
 *.py[cod]

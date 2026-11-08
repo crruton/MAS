@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mas-sidecar"
+version = "0.1.0"
+description = "MAS sidecar: локальная расшифровка и заметки"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.115.6",
+    "uvicorn==0.34.0",
+    "httpx==0.28.1",
+    "numpy==2.2.1",
+    "faster-whisper==1.2.1",
+    "python-multipart==0.0.20",
+]
+
+[project.scripts]
+mas-sidecar = "mas_sidecar.server:main"
+
+[tool.setuptools]
+packages = ["mas_sidecar"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

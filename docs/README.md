@@ -1,6 +1,6 @@
 # Документация MAS
 
-Актуально на 2026-11-07.
+Актуально на 2026-11-08.
 
 MAS — My automated speechkit. Второе чтение — My artificial intelligence.
 
@@ -11,6 +11,7 @@ MAS — My automated speechkit. Второе чтение — My artificial inte
 - [Оглавление](SUMMARY.md) — все страницы.
 - [Архитектура](ARCHITECTURE.md) — из чего состоит система.
 - [Спайк захвата звука](SPIKE-AUDIO.md) — результаты этапа 1.
+- [Sidecar и расшифровка](STAGE-2-ASR.md) — результаты этапа 2.
 - [Дорожная карта](ROADMAP.md) — этапы и оценки.
 - [ADR — решения](adr/README.md) — реестр архитектурных решений.
 

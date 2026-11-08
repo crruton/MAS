@@ -1,0 +1,21 @@
+# MAS sidecar — зависимости.
+#
+# Локальная расшифровка:
+#   faster-whisper  — ASR на CTranslate2, работает на CPU и GPU
+#   numpy           — массивы сэмплов
+#
+# Сервер:
+#   fastapi, uvicorn — HTTP на 127.0.0.1
+#   httpx            — вызовы облачных провайдеров
+#
+# Тесты:
+#   pytest
+
+fastapi==0.115.6
+uvicorn==0.34.0
+httpx==0.28.1
+numpy==2.2.1
+faster-whisper==1.2.1
+python-multipart==0.0.20
+
+# Тесты ставятся отдельно: pip install -r requirements-dev.txt

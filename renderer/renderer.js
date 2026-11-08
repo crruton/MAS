@@ -1,9 +1,8 @@
 /**
- * Захват двух каналов: микрофон и системный звук.
+ * Интерфейс MAS.
  *
- * Оба потока приводим к одному формату (16 бит PCM, моно, 48 кГц) и режем на
- * кадры по 100 мс. Каждый кадр уходит в main с меткой времени performance.now().
- * Метка нужна, чтобы потом сравнить время по часам с временем по числу сэмплов.
+ * Захват двух каналов на общем AudioContext (ADR 0004), отправка кадров в
+ * sidecar, выбор модели из общего списка: локальные и облачные.
  */
 
 const SAMPLE_RATE = 48000;
@@ -11,15 +10,24 @@ const FRAME_MS = 100;
 const FRAME_SAMPLES = (SAMPLE_RATE * FRAME_MS) / 1000;
 
 const el = {
+  model: document.getElementById('model'),
+  modelHint: document.getElementById('model-hint'),
+  reloadModels: document.getElementById('reload-models'),
+  title: document.getElementById('title'),
+  micDevice: document.getElementById('mic-device'),
   start: document.getElementById('start'),
   stop: document.getElementById('stop'),
   timer: document.getElementById('timer'),
   seconds: document.getElementById('seconds'),
-  micDevice: document.getElementById('mic-device'),
   micLevel: document.getElementById('mic-level'),
   systemLevel: document.getElementById('system-level'),
   micInfo: document.getElementById('mic-info'),
   systemInfo: document.getElementById('system-info'),
+  transcript: document.getElementById('transcript'),
+  transcriptStatus: document.getElementById('transcript-status'),
+  recordings: document.getElementById('recordings'),
+  search: document.getElementById('search'),
+  sidecarBadge: document.getElementById('sidecar-badge'),
   log: document.getElementById('log'),
 };
 
@@ -28,14 +36,24 @@ let startedAt = 0;
 let timerId = null;
 let autoStopId = null;
 const channels = {};
+let modelsById = new Map();
 
 /**
- * Один AudioContext на оба канала.
- *
- * Почему так: у каждого AudioContext свои часы и свой момент старта. Если
- * создать два контекста, каналы получают независимую временную базу, и
- * рассинхрон растёт. Общий контекст даёт общие часы — это обязательное
- * условие для сведения каналов.
+ * Ждёт загрузки списка моделей. Опрос по факту надёжнее промиса: sidecar
+ * может подняться позже окна, и тогда список загружается вторым заходом.
+ */
+async function waitModels(timeoutMs = 25000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (modelsById.size) return true;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return modelsById.size > 0;
+}
+
+/**
+ * Один AudioContext на оба канала — ADR 0004.
+ * С отдельными контекстами рассинхрон был 210 мс.
  */
 let sharedCtx = null;
 
@@ -48,7 +66,7 @@ function getContext() {
 
 function log(message) {
   const line = `${new Date().toLocaleTimeString('ru-RU')}  ${message}`;
-  el.log.textContent = `${line}\n${el.log.textContent}`.slice(0, 8000);
+  el.log.textContent = `${line}\n${el.log.textContent}`.slice(0, 12000);
 }
 
 function setInfo(channel, text) {
@@ -61,10 +79,100 @@ function setLevel(channel, value) {
   bar.style.width = `${Math.min(100, Math.round(value * 100))}%`;
 }
 
+// --- Модели ---
+
+function formatSize(mb) {
+  if (!mb) return '';
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} ГБ` : `${mb} МБ`;
+}
+
 /**
- * Собирает Float32-сэмплы в буфер и отдаёт кадры фиксированного размера.
- * Остаток переносим в следующий вызов, чтобы не терять сэмплы на границе.
+ * Строит выпадающий список: две группы, локальные и облачные.
+ * Недоступные модели не скрываем — помечаем причиной.
  */
+function renderModels(payload) {
+  el.model.innerHTML = '';
+  modelsById = new Map();
+
+  if (payload.error) {
+    const option = document.createElement('option');
+    option.textContent = 'sidecar недоступен';
+    el.model.appendChild(option);
+    el.modelHint.textContent = payload.error;
+    return;
+  }
+
+  const groups = [
+    { label: 'Локальные (без сети, без ключа)', kind: 'local' },
+    { label: 'Облачные (нужен ключ и сеть)', kind: 'api' },
+  ];
+
+  for (const group of groups) {
+    const items = payload.models.filter((m) => m.kind === group.kind);
+    if (!items.length) continue;
+
+    const optgroup = document.createElement('optgroup');
+    optgroup.label = group.label;
+
+    for (const model of items) {
+      modelsById.set(model.id, model);
+      const option = document.createElement('option');
+      option.value = model.id;
+
+      const parts = [model.label];
+      if (model.size_mb) parts.push(formatSize(model.size_mb));
+      if (!model.available) parts.push('— недоступна');
+      option.textContent = parts.join(' · ');
+      if (!model.available) {
+        option.title = model.unavailable_reason || 'недоступна';
+      }
+      optgroup.appendChild(option);
+    }
+    el.model.appendChild(optgroup);
+  }
+
+  if (payload.default) el.model.value = payload.default;
+  updateModelHint();
+}
+
+function updateModelHint() {
+  const model = modelsById.get(el.model.value);
+  if (!model) {
+    el.modelHint.textContent = '';
+    return;
+  }
+  const parts = [model.description];
+  if (model.notes) parts.push(model.notes);
+  if (!model.available) parts.push(`Недоступна: ${model.unavailable_reason}`);
+  if (model.kind === 'api') parts.push('Данные уйдут на внешний сервер.');
+  el.modelHint.textContent = parts.join(' ');
+  el.modelHint.classList.toggle('warn', !model.available);
+}
+
+async function loadModels() {
+  el.model.innerHTML = '<option value="">загрузка…</option>';
+  const payload = await window.mas.listModels();
+  renderModels(payload);
+  const local = payload.models ? payload.models.filter((m) => m.kind === 'local').length : 0;
+  const api = payload.models ? payload.models.filter((m) => m.kind === 'api').length : 0;
+  log(`Модели: ${local} локальных, ${api} облачных`);
+}
+
+// --- Sidecar ---
+
+function renderSidecar(info) {
+  if (info.ready) {
+    el.sidecarBadge.textContent = `sidecar: работает, порт ${info.port}`;
+    el.sidecarBadge.className = 'badge ok';
+  } else {
+    el.sidecarBadge.textContent = 'sidecar: не работает';
+    el.sidecarBadge.className = 'badge bad';
+    if (info.error) log(`Sidecar: ${info.error}`);
+  }
+}
+
+// --- Захват ---
+
 function createFramer(channel, onFrame) {
   let pending = new Float32Array(0);
   return (samples) => {
@@ -74,8 +182,7 @@ function createFramer(channel, onFrame) {
 
     let offset = 0;
     while (merged.length - offset >= FRAME_SAMPLES) {
-      const frame = merged.subarray(offset, offset + FRAME_SAMPLES);
-      onFrame(frame, channel);
+      onFrame(merged.subarray(offset, offset + FRAME_SAMPLES), channel);
       offset += FRAME_SAMPLES;
     }
     pending = merged.slice(offset);
@@ -97,9 +204,6 @@ function rms(samples) {
   return Math.sqrt(sum / samples.length);
 }
 
-/**
- * Подключает поток к framer'у на общем AudioContext.
- */
 function attach(stream, channel) {
   const ctx = getContext();
   const source = ctx.createMediaStreamSource(stream);
@@ -117,15 +221,12 @@ function attach(stream, channel) {
   };
 
   source.connect(processor);
-  // Без подключения к destination ScriptProcessor не вызывается в Chromium.
-  // Узел с нулевой громкостью, чтобы не было эха.
   const mute = ctx.createGain();
   mute.gain.value = 0;
   processor.connect(mute);
   mute.connect(ctx.destination);
 
   channels[channel] = { source, processor, mute, stream };
-  return channels[channel];
 }
 
 async function getMicStream() {
@@ -142,10 +243,12 @@ async function getMicStream() {
   });
 }
 
-/**
- * Заполняет список микрофонов. Имена устройств доступны только после
- * разрешения на микрофон, поэтому вызываем после первого getUserMedia.
- */
+async function getSystemStream() {
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+  for (const track of stream.getVideoTracks()) track.stop();
+  return stream;
+}
+
 async function listMics() {
   try {
     const devices = await navigator.mediaDevices.enumerateDevices();
@@ -159,21 +262,9 @@ async function listMics() {
       el.micDevice.appendChild(option);
     }
     if (current) el.micDevice.value = current;
-    log(`Найдено микрофонов: ${mics.length}`);
   } catch (error) {
     log(`Не удалось перечислить микрофоны: ${error.message}`);
   }
-}
-
-async function getSystemStream() {
-  // audio: 'loopback' подставляет main через setDisplayMediaRequestHandler.
-  const stream = await navigator.mediaDevices.getDisplayMedia({
-    video: true,
-    audio: true,
-  });
-  // Видео нам не нужно: сразу останавливаем дорожку, чтобы не тратить ресурсы.
-  for (const track of stream.getVideoTracks()) track.stop();
-  return stream;
 }
 
 function startTimer() {
@@ -193,16 +284,12 @@ async function start() {
   el.start.disabled = true;
   log('Запуск захвата');
 
-  // Сначала получаем оба потока. Подключаем их только после того, как оба
-  // готовы: иначе первый канал начнёт писать раньше второго, и появится
-  // задержка старта.
   let micStream = null;
   let systemStream = null;
 
   try {
     micStream = await getMicStream();
     log(`Микрофон: ${micStream.getAudioTracks()[0]?.label || 'без имени'}`);
-    // Имена устройств становятся доступны после разрешения.
     await listMics();
   } catch (error) {
     log(`ОШИБКА микрофона: ${error.message}`);
@@ -224,21 +311,51 @@ async function start() {
     setInfo('system', 'недоступен');
   }
 
-  const info = await window.mas.start({ sampleRate: SAMPLE_RATE });
-  log(`Файлы: ${info.files.mic}`);
-  log(`Файлы: ${info.files.system}`);
+  const info = await window.mas.start({
+    sampleRate: SAMPLE_RATE,
+    modelId: el.model.value || 'small',
+    title: el.title.value || '',
+  });
 
-  // Общий контекст создаём до подключения и сразу возобновляем.
+  if (info.sidecarError) {
+    log(`Sidecar недоступен, пишем только WAV: ${info.sidecarError}`);
+  } else {
+    log(`Запись ${info.recordingId} создана в sidecar`);
+  }
+
   const ctx = getContext();
   if (ctx.state === 'suspended') await ctx.resume();
 
-  // Подключаем оба канала подряд, без await между ними.
   if (micStream) attach(micStream, 'mic');
   if (systemStream) attach(systemStream, 'system');
 
   running = true;
   el.stop.disabled = false;
   startTimer();
+}
+
+function renderTranscript(segments) {
+  if (!segments || !segments.length) {
+    el.transcript.innerHTML = '<p class="empty">Речь не распознана.</p>';
+    return;
+  }
+  const rows = segments.map((segment) => {
+    const who = segment.channel === 'mic' ? 'Вы' : 'Собеседник';
+    const time = `${Math.floor(segment.start / 60)}:${String(Math.floor(segment.start % 60)).padStart(2, '0')}`;
+    return `<div class="segment ${segment.channel}">
+      <span class="who">${who}</span>
+      <span class="time">${time}</span>
+      <span class="text">${escapeHtml(segment.text)}</span>
+    </div>`;
+  });
+  el.transcript.innerHTML = rows.join('');
+}
+
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 async function stop() {
@@ -257,14 +374,15 @@ async function stop() {
     delete channels[name];
   }
 
-  // Общий контекст закрываем после отключения всех узлов.
   if (sharedCtx && sharedCtx.state !== 'closed') {
     await sharedCtx.close();
     sharedCtx = null;
   }
 
+  el.transcriptStatus.textContent = 'расшифровка…';
   const result = await window.mas.stop();
-  for (const [name, data] of Object.entries(result)) {
+
+  for (const [name, data] of Object.entries(result.channels)) {
     const drift = data.wallSeconds ? data.seconds - data.wallSeconds : 0;
     log(
       `${name}: ${data.seconds.toFixed(2)} с, ${data.chunks} кадров, ` +
@@ -272,15 +390,103 @@ async function stop() {
     );
     setInfo(name, `${data.seconds.toFixed(2)} с · ${(data.bytes / 1024).toFixed(0)} КБ`);
   }
-  log('Запись остановлена');
+
+  if (result.transcriptionError) {
+    el.transcriptStatus.textContent = 'ошибка';
+    log(`Ошибка расшифровки: ${result.transcriptionError}`);
+    el.transcript.innerHTML = `<p class="empty">${escapeHtml(result.transcriptionError)}</p>`;
+  } else if (result.transcription) {
+    const t = result.transcription;
+    if (t.status === 'done') {
+      el.transcriptStatus.textContent = `${t.segments.length} сегментов`;
+      renderTranscript(t.segments);
+      log(`Расшифровка готова: ${t.segments.length} сегментов`);
+    } else {
+      el.transcriptStatus.textContent = t.status;
+      el.transcript.innerHTML = `<p class="empty">${escapeHtml(t.error || 'Расшифровка не выполнена')}</p>`;
+      log(`Расшифровка: ${t.status} — ${t.error || ''}`);
+    }
+  } else {
+    el.transcriptStatus.textContent = '';
+  }
+
+  await loadRecordings();
   el.start.disabled = false;
 }
 
+// --- Встречи ---
+
+async function loadRecordings(query = '') {
+  if (query) {
+    const found = await window.mas.search(query);
+    if (found.error) {
+      el.recordings.innerHTML = `<p class="empty">${escapeHtml(found.error)}</p>`;
+      return;
+    }
+    if (!found.results.length) {
+      el.recordings.innerHTML = '<p class="empty">Ничего не найдено.</p>';
+      return;
+    }
+    el.recordings.innerHTML = found.results
+      .map(
+        (item) => `<div class="recording">
+          <div class="rec-title">${escapeHtml(item.title || 'без названия')}</div>
+          <div class="rec-meta">${item.channel === 'mic' ? 'Вы' : 'Собеседник'} · ${item.start.toFixed(1)} с</div>
+          <div class="rec-text">${escapeHtml(item.text)}</div>
+        </div>`,
+      )
+      .join('');
+    return;
+  }
+
+  const payload = await window.mas.listRecordings();
+  if (payload.error) {
+    el.recordings.innerHTML = `<p class="empty">${escapeHtml(payload.error)}</p>`;
+    return;
+  }
+  if (!payload.recordings.length) {
+    el.recordings.innerHTML = '<p class="empty">Записей пока нет.</p>';
+    return;
+  }
+  el.recordings.innerHTML = payload.recordings
+    .map((item) => {
+      const date = new Date(item.started_at * 1000).toLocaleString('ru-RU');
+      const status = item.status === 'done' ? '' : ` · ${item.status}`;
+      return `<div class="recording" data-id="${item.id}">
+        <div class="rec-title">${escapeHtml(item.title || 'без названия')}</div>
+        <div class="rec-meta">${date} · ${item.duration.toFixed(1)} с · ${escapeHtml(item.model_id)}${status}</div>
+      </div>`;
+    })
+    .join('');
+}
+
+// --- События ---
+
 el.start.addEventListener('click', start);
 el.stop.addEventListener('click', stop);
+el.model.addEventListener('change', updateModelHint);
+el.reloadModels.addEventListener('click', loadModels);
 
-window.mas.onAutoTest(async () => {
+let searchTimer = null;
+el.search.addEventListener('input', () => {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadRecordings(el.search.value.trim()), 300);
+});
+
+window.mas.onSidecarStatus((info) => {
+  renderSidecar(info);
+  if (info.ready) loadModels();
+});
+
+window.mas.onAutoTest(async (options = {}) => {
   const seconds = Number(el.seconds.value) || 10;
+  // Ждём список моделей: иначе выбранная модель не применится.
+  await waitModels();
+  if (options.model) {
+    el.model.value = options.model;
+    updateModelHint();
+    log(`Автотест: модель ${options.model}`);
+  }
   log(`Автотест: ${seconds} с`);
   await start();
   autoStopId = setTimeout(async () => {
@@ -288,3 +494,16 @@ window.mas.onAutoTest(async () => {
     log('Автотест завершён');
   }, seconds * 1000);
 });
+
+// --- Старт ---
+
+(async () => {
+  const status = await window.mas.sidecarStatus();
+  renderSidecar(status);
+  if (status.ready) {
+    await loadModels();
+    await loadRecordings();
+  } else {
+    log('Sidecar не готов. Модели и расшифровка недоступны, запись WAV работает.');
+  }
+})();

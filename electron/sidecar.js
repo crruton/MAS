@@ -8,19 +8,27 @@ const fs = require('node:fs');
  * Sidecar — дочерний процесс. Он печатает PORT=<n> в stdout, оболочка читает
  * эту строку и запоминает порт. Слушает только 127.0.0.1.
  *
+ * В режиме разработки запускается `python -m mas_sidecar.server`. В собранном
+ * приложении — один исполняемый файл PyInstaller из resources/sidecar.
+ *
  * Правило деградации: если sidecar не стартовал, приложение продолжает
  * работать. Запись звука не зависит от sidecar.
  */
 
 const START_TIMEOUT_MS = 30000;
+const EXPECTED_PROTOCOL = 2;
 
 class Sidecar {
   constructor(options = {}) {
     this.root = options.root || process.cwd();
+    this.exePath = options.exePath || null;
+    this.dataDir = options.dataDir || null;
+    this.extraEnv = options.env || {};
     this.port = null;
     this.process = null;
     this.ready = false;
     this.lastError = null;
+    this.protocol = null;
     this.logs = [];
   }
 
@@ -36,33 +44,45 @@ class Sidecar {
   }
 
   /**
-   * Ищет интерпретатор Python. Порядок: переменная окружения, python, py.
+   * Ищет интерпретатор Python. Порядок: переменная окружения, python.
+   * Используется только в режиме разработки.
    */
   _pythonCommand() {
     if (process.env.MAS_PYTHON) return { cmd: process.env.MAS_PYTHON, args: [] };
     return { cmd: 'python', args: [] };
   }
 
+  _spawnTarget() {
+    if (this.exePath && fs.existsSync(this.exePath)) {
+      return { cmd: this.exePath, args: [], cwd: path.dirname(this.exePath), packaged: true };
+    }
+    const sidecarDir = path.join(this.root, 'sidecar');
+    if (!fs.existsSync(sidecarDir)) {
+      return { error: `Папка sidecar не найдена: ${sidecarDir}` };
+    }
+    const { cmd, args } = this._pythonCommand();
+    return { cmd, args: [...args, '-m', 'mas_sidecar.server'], cwd: sidecarDir, packaged: false };
+  }
+
   async start() {
     if (this.process) return this.info();
 
-    const sidecarDir = path.join(this.root, 'sidecar');
-    if (!fs.existsSync(sidecarDir)) {
-      this.lastError = `Папка sidecar не найдена: ${sidecarDir}`;
+    const target = this._spawnTarget();
+    if (target.error) {
+      this.lastError = target.error;
       return this.info();
     }
 
-    const { cmd, args } = this._pythonCommand();
     const env = {
       ...process.env,
+      ...this.extraEnv,
       PYTHONUNBUFFERED: '1',
       PYTHONIOENCODING: 'utf-8',
-      // Данные держим рядом с приложением, а не в профиле пользователя.
-      MAS_DATA_DIR: process.env.MAS_DATA_DIR || path.join(this.root, 'data'),
+      MAS_DATA_DIR: process.env.MAS_DATA_DIR || this.dataDir || path.join(this.root, 'data'),
     };
 
-    this.process = spawn(cmd, [...args, '-m', 'mas_sidecar.server'], {
-      cwd: sidecarDir,
+    this.process = spawn(target.cmd, target.args, {
+      cwd: target.cwd,
       env,
       windowsHide: true,
     });
@@ -80,7 +100,7 @@ class Sidecar {
     });
 
     this.process.on('error', (error) => {
-      this.lastError = `Не удалось запустить Python: ${error.message}`;
+      this.lastError = `Не удалось запустить sidecar: ${error.message}`;
       this._log(this.lastError);
     });
 
@@ -101,8 +121,15 @@ class Sidecar {
           });
           if (response.ok) {
             const body = await response.json();
+            this.protocol = body.protocol ?? null;
             this.ready = true;
             this.lastError = null;
+            if (this.protocol !== null && this.protocol !== EXPECTED_PROTOCOL) {
+              this._log(
+                `Версия протокола ${this.protocol}, ожидалась ${EXPECTED_PROTOCOL}. ` +
+                  'Обновите sidecar или приложение.',
+              );
+            }
             return { ...this.info(), health: body };
           }
         } catch {
@@ -120,6 +147,7 @@ class Sidecar {
     return {
       ready: this.ready,
       port: this.port,
+      protocol: this.protocol,
       baseUrl: this.baseUrl,
       error: this.lastError,
       logs: this.logs.slice(-20),
@@ -140,7 +168,7 @@ class Sidecar {
     return this.ready;
   }
 
-  async request(pathname, options = {}) {
+  async _fetch(pathname, options = {}) {
     if (!this.ready || !this.baseUrl) {
       throw new Error(this.lastError || 'Sidecar не запущен');
     }
@@ -158,7 +186,17 @@ class Sidecar {
       }
       throw new Error(detail);
     }
+    return response;
+  }
+
+  async request(pathname, options = {}) {
+    const response = await this._fetch(pathname, options);
     return response.json();
+  }
+
+  async requestText(pathname, options = {}) {
+    const response = await this._fetch(pathname, options);
+    return response.text();
   }
 
   stop() {

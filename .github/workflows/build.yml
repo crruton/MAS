@@ -1,0 +1,76 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install -r sidecar/requirements-dev.txt
+
+      - name: Run sidecar tests
+        run: python -m pytest sidecar/tests -q
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check electron/main.js
+          node --check electron/sidecar.js
+          node --check electron/preload.cjs
+          node --check renderer/renderer.js
+
+      - name: Check documentation
+        run: npm run docs:check
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python dependencies
+        run: python -m pip install -r sidecar/requirements.txt pyinstaller
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build sidecar
+        run: python -m PyInstaller --noconfirm --clean mas-sidecar.spec
+        working-directory: sidecar
+
+      - name: Build installer
+        run: npm run build:app
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAS-installer
+          path: release/*-setup.exe
+          if-no-files-found: error

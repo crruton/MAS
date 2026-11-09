@@ -23,18 +23,26 @@
 - `mic` — `getUserMedia({ audio: { deviceId } })`;
 - `system` — `getUserMedia` с `chromeMediaSource: 'desktop'`.
 
-Оба потока приводятся к PCM 16 кГц, моно, 16 бит. Кадры по 100 мс уходят в
-sidecar методом `POST /recordings/{id}/chunk` с номером канала.
+Оба потока приводятся к PCM 48 кГц, моно, 16 бит. Кадры по 100 мс уходят в
+sidecar методом `POST /recordings/{id}/chunk` с номером канала. Sidecar
+приводит звук к частоте модели перед расшифровкой.
 
 ## Sidecar
 
 | Метод | Назначение |
 |---|---|
 | `GET /health` | Версия протокола, статус модели |
+| `GET /config` | Настройки LLM и ASR без секретов |
+| `GET /models` | Список моделей с доступностью |
 | `POST /recordings` | Создать запись, получить `id` |
 | `POST /recordings/{id}/chunk` | Принять кадр PCM |
-| `POST /recordings/{id}/stop` | Завершить, запустить расшифровку |
-| `GET /recordings/{id}` | Состояние и промежуточный текст |
+| `POST /recordings/{id}/stop` | Сохранить аудио, расшифровать, собрать заметки |
+| `GET /recordings/{id}` | Состояние, сегменты, заметка |
+| `PATCH /recordings/{id}` | Переименовать встречу |
+| `POST /recordings/{id}/note` | Собрать заметки повторно |
+| `POST /recordings/{id}/retranscribe` | Повторить расшифровку по WAV |
+| `GET /recordings/{id}/export.md` | Экспорт в Markdown |
+| `DELETE /recordings/{id}` | Удалить встречу |
 | `GET /recordings` | Список встреч |
 | `GET /search?q=` | Поиск через FTS5 |
 
@@ -57,20 +65,27 @@ faster-whisper, модель из настроек. Поток режется н
 ## Заметки
 
 Промпт берётся из sirin (`prompts/meeting_default.md`) и адаптируется.
-LLM вызывается через OpenAI SDK с настраиваемым `base_url`, поэтому работает
-OpenAI, OpenRouter и локальная Ollama.
+LLM вызывается прямым HTTP-запросом `POST /chat/completions` через `httpx` с
+настраиваемым `base_url`, поэтому работает OpenAI, OpenRouter и локальная
+Ollama. Причина отказа от OpenAI SDK — в ADR 0006.
+
+Заметка собирается автоматически после остановки, если задан ключ. Ошибка LLM
+не отменяет расшифровку: текст ошибки возвращается отдельно.
 
 ## Хранилище
 
-SQLite, три таблицы:
+SQLite, четыре таблицы:
 
 | Таблица | Поля |
 |---|---|
-| `recordings` | `id`, `title`, `started_at`, `duration`, `status` |
+| `recordings` | `id`, `title`, `started_at`, `duration`, `status`, `title_edited` |
 | `segments` | `id`, `recording_id`, `channel`, `start`, `end`, `text` |
 | `notes` | `id`, `recording_id`, `markdown`, `created_at` |
+| `settings` | `key`, `value` |
 
-Поиск — виртуальная таблица FTS5 по `segments.text`.
+Поиск — виртуальная таблица FTS5 по `segments.text`. Миграции хранятся в
+`PRAGMA user_version` и применяются при старте. Аудио каналов сохраняется в
+WAV до расшифровки: это источник для повторной расшифровки.
 
 ## Ошибки
 
@@ -78,5 +93,7 @@ SQLite, три таблицы:
 |---|---|
 | Модель не загружена | Запись сохраняется, расшифровка в очередь |
 | Нет сети для LLM | Заметки откладываются, расшифровка доступна |
+| Нет ключа LLM | `/note` отвечает 503, расшифровка остаётся |
 | Sidecar не отвечает | Оболочка показывает ошибку, запись продолжается в файл |
 | Мало памяти | Предупреждение, предложение меньшей модели |
+| Модель упала после записи | Аудио сохранено, статус `failed`, можно повторить |

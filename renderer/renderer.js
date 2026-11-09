@@ -2,7 +2,7 @@
  * Интерфейс MAS.
  *
  * Захват двух каналов на общем AudioContext (ADR 0004), отправка кадров в
- * sidecar, выбор модели из общего списка: локальные и облачные.
+ * sidecar, выбор модели из общего списка, заметки, список встреч, экспорт.
  */
 
 const SAMPLE_RATE = 48000;
@@ -23,12 +23,40 @@ const el = {
   systemLevel: document.getElementById('system-level'),
   micInfo: document.getElementById('mic-info'),
   systemInfo: document.getElementById('system-info'),
-  transcript: document.getElementById('transcript'),
-  transcriptStatus: document.getElementById('transcript-status'),
+  recBanner: document.getElementById('rec-banner'),
+  recTime: document.getElementById('rec-time'),
   recordings: document.getElementById('recordings'),
   search: document.getElementById('search'),
   sidecarBadge: document.getElementById('sidecar-badge'),
   log: document.getElementById('log'),
+  refresh: document.getElementById('refresh'),
+  openData: document.getElementById('open-data'),
+
+  detailEmpty: document.getElementById('detail-empty'),
+  detail: document.getElementById('detail'),
+  detailTitle: document.getElementById('detail-title'),
+  detailMeta: document.getElementById('detail-meta'),
+  rename: document.getElementById('rename'),
+  note: document.getElementById('note'),
+  transcript: document.getElementById('transcript'),
+  actionStatus: document.getElementById('action-status'),
+  noteGenerate: document.getElementById('note-generate'),
+  retranscribe: document.getElementById('retranscribe'),
+  export: document.getElementById('export'),
+  delete: document.getElementById('delete'),
+
+  settingsOpen: document.getElementById('settings-open'),
+  settings: document.getElementById('settings'),
+  settingsForm: document.getElementById('settings-form'),
+  settingsStatus: document.getElementById('settings-status'),
+  settingsSave: document.getElementById('settings-save'),
+  settingsCancel: document.getElementById('settings-cancel'),
+  settingsData: document.getElementById('settings-data'),
+  llmBase: document.getElementById('llm-base'),
+  llmModel: document.getElementById('llm-model'),
+  llmKey: document.getElementById('llm-key'),
+  asrBase: document.getElementById('asr-base'),
+  asrKey: document.getElementById('asr-key'),
 };
 
 let running = false;
@@ -37,11 +65,12 @@ let timerId = null;
 let autoStopId = null;
 const channels = {};
 let modelsById = new Map();
+let selectedId = null;
+let currentDetail = null;
+let settingsState = null;
+let actionBusy = false;
 
-/**
- * Ждёт загрузки списка моделей. Опрос по факту надёжнее промиса: sidecar
- * может подняться позже окна, и тогда список загружается вторым заходом.
- */
+/** Ждёт загрузки списка моделей. Sidecar может подняться позже окна. */
 async function waitModels(timeoutMs = 25000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -51,10 +80,7 @@ async function waitModels(timeoutMs = 25000) {
   return modelsById.size > 0;
 }
 
-/**
- * Один AudioContext на оба канала — ADR 0004.
- * С отдельными контекстами рассинхрон был 210 мс.
- */
+/** Один AudioContext на оба канала — ADR 0004. */
 let sharedCtx = null;
 
 function getContext() {
@@ -66,7 +92,7 @@ function getContext() {
 
 function log(message) {
   const line = `${new Date().toLocaleTimeString('ru-RU')}  ${message}`;
-  el.log.textContent = `${line}\n${el.log.textContent}`.slice(0, 12000);
+  el.log.textContent = `${line}\n${el.log.textContent}`.slice(0, 16000);
 }
 
 function setInfo(channel, text) {
@@ -79,6 +105,23 @@ function setLevel(channel, value) {
   bar.style.width = `${Math.min(100, Math.round(value * 100))}%`;
 }
 
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.floor(seconds || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const pad = (value) => String(value).padStart(2, '0');
+  return hours ? `${hours}:${pad(minutes)}:${pad(secs)}` : `${minutes}:${pad(secs)}`;
+}
+
 // --- Модели ---
 
 function formatSize(mb) {
@@ -86,10 +129,6 @@ function formatSize(mb) {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} ГБ` : `${mb} МБ`;
 }
 
-/**
- * Строит выпадающий список: две группы, локальные и облачные.
- * Недоступные модели не скрываем — помечаем причиной.
- */
 function renderModels(payload) {
   el.model.innerHTML = '';
   modelsById = new Map();
@@ -108,7 +147,7 @@ function renderModels(payload) {
   ];
 
   for (const group of groups) {
-    const items = payload.models.filter((m) => m.kind === group.kind);
+    const items = payload.models.filter((model) => model.kind === group.kind);
     if (!items.length) continue;
 
     const optgroup = document.createElement('optgroup');
@@ -123,9 +162,7 @@ function renderModels(payload) {
       if (model.size_mb) parts.push(formatSize(model.size_mb));
       if (!model.available) parts.push('— недоступна');
       option.textContent = parts.join(' · ');
-      if (!model.available) {
-        option.title = model.unavailable_reason || 'недоступна';
-      }
+      if (!model.available) option.title = model.unavailable_reason || 'недоступна';
       optgroup.appendChild(option);
     }
     el.model.appendChild(optgroup);
@@ -153,8 +190,8 @@ async function loadModels() {
   el.model.innerHTML = '<option value="">загрузка…</option>';
   const payload = await window.mas.listModels();
   renderModels(payload);
-  const local = payload.models ? payload.models.filter((m) => m.kind === 'local').length : 0;
-  const api = payload.models ? payload.models.filter((m) => m.kind === 'api').length : 0;
+  const local = payload.models ? payload.models.filter((model) => model.kind === 'local').length : 0;
+  const api = payload.models ? payload.models.filter((model) => model.kind === 'api').length : 0;
   log(`Модели: ${local} локальных, ${api} облачных`);
 }
 
@@ -162,7 +199,8 @@ async function loadModels() {
 
 function renderSidecar(info) {
   if (info.ready) {
-    el.sidecarBadge.textContent = `sidecar: работает, порт ${info.port}`;
+    const protocol = info.protocol ? `, протокол ${info.protocol}` : '';
+    el.sidecarBadge.textContent = `sidecar: работает, порт ${info.port}${protocol}`;
     el.sidecarBadge.className = 'badge ok';
   } else {
     el.sidecarBadge.textContent = 'sidecar: не работает';
@@ -211,7 +249,7 @@ function attach(stream, channel) {
 
   const framer = createFramer(channel, (frame) => {
     const pcm = floatToPcm16(frame);
-    window.mas.chunk(channel, pcm.buffer, performance.now());
+    window.mas.chunk(channel, pcm.buffer);
   });
 
   processor.onaudioprocess = (event) => {
@@ -252,7 +290,7 @@ async function getSystemStream() {
 async function listMics() {
   try {
     const devices = await navigator.mediaDevices.enumerateDevices();
-    const mics = devices.filter((d) => d.kind === 'audioinput');
+    const mics = devices.filter((device) => device.kind === 'audioinput');
     const current = el.micDevice.value;
     el.micDevice.innerHTML = '<option value="">по умолчанию</option>';
     for (const mic of mics) {
@@ -270,7 +308,9 @@ async function listMics() {
 function startTimer() {
   startedAt = performance.now();
   timerId = setInterval(() => {
-    el.timer.textContent = `${((performance.now() - startedAt) / 1000).toFixed(1)} с`;
+    const text = `${((performance.now() - startedAt) / 1000).toFixed(1)} с`;
+    el.timer.textContent = text;
+    el.recTime.textContent = text;
   }, 100);
 }
 
@@ -331,6 +371,8 @@ async function start() {
 
   running = true;
   el.stop.disabled = false;
+  el.recBanner.hidden = false;
+  window.mas.setRecordingState(true);
   startTimer();
 }
 
@@ -339,24 +381,123 @@ function renderTranscript(segments) {
     el.transcript.innerHTML = '<p class="empty">Речь не распознана.</p>';
     return;
   }
-  const rows = segments.map((segment) => {
-    const who = segment.channel === 'mic' ? 'Вы' : 'Собеседник';
-    const time = `${Math.floor(segment.start / 60)}:${String(Math.floor(segment.start % 60)).padStart(2, '0')}`;
-    return `<div class="segment ${segment.channel}">
-      <span class="who">${who}</span>
-      <span class="time">${time}</span>
-      <span class="text">${escapeHtml(segment.text)}</span>
-    </div>`;
-  });
-  el.transcript.innerHTML = rows.join('');
+  el.transcript.innerHTML = segments
+    .map((segment) => {
+      const who = segment.channel === 'mic' ? 'Вы' : 'Собеседник';
+      return `<div class="segment ${segment.channel}">
+        <span class="who">${who}</span>
+        <span class="time">${formatDuration(segment.start)}</span>
+        <span class="text">${escapeHtml(segment.text)}</span>
+      </div>`;
+    })
+    .join('');
 }
 
-function escapeHtml(text) {
-  return String(text)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+// --- Markdown ---
+
+function inlineMarkdown(text) {
+  return escapeHtml(text)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>');
 }
+
+function renderMarkdown(markdown) {
+  const lines = String(markdown || '').split(/\r?\n/);
+  const out = [];
+  let list = null;
+  let table = null;
+
+  const flushList = () => {
+    if (!list) return;
+    out.push(`<${list.tag}>${list.items.map((item) => `<li>${inlineMarkdown(item)}</li>`).join('')}</${list.tag}>`);
+    list = null;
+  };
+  const flushTable = () => {
+    if (!table || !table.rows.length) {
+      table = null;
+      return;
+    }
+    const rows = table.rows.filter(
+      (cells) => !cells.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s/g, ''))),
+    );
+    if (!rows.length) {
+      table = null;
+      return;
+    }
+    const head = rows[0];
+    const body = rows.slice(1);
+    out.push(
+      `<table><thead><tr>${head.map((cell) => `<th>${inlineMarkdown(cell)}</th>`).join('')}</tr></thead>` +
+        `<tbody>${body
+          .map((cells) => `<tr>${cells.map((cell) => `<td>${inlineMarkdown(cell)}</td>`).join('')}</tr>`)
+          .join('')}</tbody></table>`,
+    );
+    table = null;
+  };
+  const flushAll = () => {
+    flushList();
+    flushTable();
+  };
+
+  for (const line of lines) {
+    if (!line.trim()) {
+      flushAll();
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      flushAll();
+      const level = Math.min(4, heading[1].length + 1);
+      out.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
+      continue;
+    }
+
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      flushList();
+      const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+      if (!table) table = { rows: [] };
+      table.rows.push(cells);
+      continue;
+    }
+
+    const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
+    if (bullet) {
+      flushTable();
+      if (!list || list.tag !== 'ul') {
+        flushList();
+        list = { tag: 'ul', items: [] };
+      }
+      list.items.push(bullet[1]);
+      continue;
+    }
+
+    const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (ordered) {
+      flushTable();
+      if (!list || list.tag !== 'ol') {
+        flushList();
+        list = { tag: 'ol', items: [] };
+      }
+      list.items.push(ordered[1]);
+      continue;
+    }
+
+    if (line.startsWith('>')) {
+      flushAll();
+      out.push(`<blockquote>${inlineMarkdown(line.replace(/^>\s?/, ''))}</blockquote>`);
+      continue;
+    }
+
+    flushAll();
+    out.push(`<p>${inlineMarkdown(line)}</p>`);
+  }
+  flushAll();
+  return out.join('');
+}
+
+// --- Остановка ---
 
 async function stop() {
   if (!running) return;
@@ -379,7 +520,10 @@ async function stop() {
     sharedCtx = null;
   }
 
-  el.transcriptStatus.textContent = 'расшифровка…';
+  el.recBanner.hidden = true;
+  window.mas.setRecordingState(false);
+  el.actionStatus.textContent = 'расшифровка…';
+
   const result = await window.mas.stop();
 
   for (const [name, data] of Object.entries(result.channels)) {
@@ -392,29 +536,31 @@ async function stop() {
   }
 
   if (result.transcriptionError) {
-    el.transcriptStatus.textContent = 'ошибка';
     log(`Ошибка расшифровки: ${result.transcriptionError}`);
-    el.transcript.innerHTML = `<p class="empty">${escapeHtml(result.transcriptionError)}</p>`;
+    el.actionStatus.textContent = `Ошибка расшифровки: ${result.transcriptionError}`;
   } else if (result.transcription) {
-    const t = result.transcription;
-    if (t.status === 'done') {
-      el.transcriptStatus.textContent = `${t.segments.length} сегментов`;
-      renderTranscript(t.segments);
-      log(`Расшифровка готова: ${t.segments.length} сегментов`);
+    const transcription = result.transcription;
+    if (transcription.status === 'done') {
+      log(`Расшифровка готова: ${transcription.segments.length} сегментов`);
+      if (transcription.note_error) log(`Заметки не собраны: ${transcription.note_error}`);
     } else {
-      el.transcriptStatus.textContent = t.status;
-      el.transcript.innerHTML = `<p class="empty">${escapeHtml(t.error || 'Расшифровка не выполнена')}</p>`;
-      log(`Расшифровка: ${t.status} — ${t.error || ''}`);
+      log(`Расшифровка: ${transcription.status} — ${transcription.error || ''}`);
     }
-  } else {
-    el.transcriptStatus.textContent = '';
   }
 
   await loadRecordings();
+  if (result.recordingId) await openRecording(result.recordingId);
   el.start.disabled = false;
 }
 
 // --- Встречи ---
+
+function recordingMeta(item) {
+  const date = new Date(item.started_at * 1000).toLocaleString('ru-RU');
+  const status = item.status === 'done' ? '' : ` · ${item.status}`;
+  const note = item.has_note ? ' · есть заметки' : '';
+  return `${date} · ${formatDuration(item.duration)} · ${item.model_id || 'модель не указана'}${status}${note}`;
+}
 
 async function loadRecordings(query = '') {
   if (query) {
@@ -429,9 +575,9 @@ async function loadRecordings(query = '') {
     }
     el.recordings.innerHTML = found.results
       .map(
-        (item) => `<div class="recording">
+        (item) => `<div class="recording search-hit" data-id="${item.recording_id}">
           <div class="rec-title">${escapeHtml(item.title || 'без названия')}</div>
-          <div class="rec-meta">${item.channel === 'mic' ? 'Вы' : 'Собеседник'} · ${item.start.toFixed(1)} с</div>
+          <div class="rec-meta">${item.channel === 'mic' ? 'Вы' : 'Собеседник'} · ${formatDuration(item.start)}</div>
           <div class="rec-text">${escapeHtml(item.text)}</div>
         </div>`,
       )
@@ -449,16 +595,189 @@ async function loadRecordings(query = '') {
     return;
   }
   el.recordings.innerHTML = payload.recordings
-    .map((item) => {
-      const date = new Date(item.started_at * 1000).toLocaleString('ru-RU');
-      const status = item.status === 'done' ? '' : ` · ${item.status}`;
-      return `<div class="recording" data-id="${item.id}">
+    .map(
+      (item) => `<div class="recording${item.id === selectedId ? ' selected' : ''}" data-id="${item.id}">
         <div class="rec-title">${escapeHtml(item.title || 'без названия')}</div>
-        <div class="rec-meta">${date} · ${item.duration.toFixed(1)} с · ${escapeHtml(item.model_id)}${status}</div>
-      </div>`;
-    })
+        <div class="rec-meta">${escapeHtml(recordingMeta(item))}</div>
+      </div>`,
+    )
     .join('');
 }
+
+function setActionsDisabled(value) {
+  for (const button of [el.noteGenerate, el.retranscribe, el.export, el.delete, el.rename]) {
+    button.disabled = value;
+  }
+}
+
+function renderDetail(detail) {
+  currentDetail = detail;
+  selectedId = detail.id;
+  el.detailEmpty.hidden = true;
+  el.detail.hidden = false;
+
+  el.detailTitle.value = detail.title || '';
+  const date = new Date(detail.started_at * 1000).toLocaleString('ru-RU');
+  el.detailMeta.textContent =
+    `${date} · ${formatDuration(detail.duration)} · ${detail.model_id || 'модель не указана'}` +
+    ` · ${detail.status}` +
+    (detail.error ? ` · ${detail.error}` : '') +
+    (detail.has_audio ? ' · аудио сохранено' : ' · аудио нет');
+
+  if (detail.note) {
+    el.note.innerHTML = renderMarkdown(detail.note);
+  } else {
+    el.note.innerHTML = '<p class="empty">Заметок нет. Нажмите «Собрать заметки».</p>';
+  }
+  renderTranscript(detail.segments);
+  el.actionStatus.textContent = '';
+}
+
+async function openRecording(id) {
+  const detail = await window.mas.getRecording(id);
+  if (detail.error) {
+    log(`Не удалось открыть встречу: ${detail.error}`);
+    return;
+  }
+  renderDetail(detail);
+  await loadRecordings();
+}
+
+el.recordings.addEventListener('click', (event) => {
+  const item = event.target.closest('.recording[data-id]');
+  if (item) openRecording(item.dataset.id);
+});
+
+// --- Действия с встречей ---
+
+async function runAction(label, action) {
+  if (actionBusy) return;
+  actionBusy = true;
+  setActionsDisabled(true);
+  el.actionStatus.textContent = label;
+  try {
+    await action();
+  } catch (error) {
+    el.actionStatus.textContent = `Ошибка: ${error.message}`;
+    log(`${label}: ${error.message}`);
+  } finally {
+    actionBusy = false;
+    setActionsDisabled(false);
+  }
+}
+
+el.noteGenerate.addEventListener('click', () =>
+  runAction('LLM собирает заметки…', async () => {
+    const result = await window.mas.generateNote(selectedId);
+    if (result.error) throw new Error(result.error);
+    el.note.innerHTML = renderMarkdown(result.note);
+    el.actionStatus.textContent = `Заметки собраны моделью ${result.model}`;
+    log(`Заметки собраны: ${result.model}`);
+    await loadRecordings();
+  }),
+);
+
+el.retranscribe.addEventListener('click', () =>
+  runAction('Повторная расшифровка…', async () => {
+    const result = await window.mas.retranscribe(selectedId, el.model.value);
+    if (result.error) throw new Error(result.error);
+    const detail = await window.mas.getRecording(selectedId);
+    if (!detail.error) renderDetail(detail);
+    el.actionStatus.textContent = `Расшифровано заново: ${result.segments.length} сегментов`;
+    log(`Повторная расшифровка: ${result.segments.length} сегментов`);
+    await loadRecordings();
+  }),
+);
+
+el.export.addEventListener('click', async () => {
+  const result = await window.mas.exportRecording(selectedId);
+  if (result.error) {
+    el.actionStatus.textContent = `Ошибка экспорта: ${result.error}`;
+    return;
+  }
+  if (result.canceled) return;
+  el.actionStatus.textContent = `Экспортировано: ${result.path}`;
+  log(`Экспорт: ${result.path}`);
+});
+
+el.rename.addEventListener('click', () =>
+  runAction('Сохранение названия…', async () => {
+    const result = await window.mas.renameRecording(selectedId, el.detailTitle.value);
+    if (result.error) throw new Error(result.error);
+    el.actionStatus.textContent = 'Название сохранено';
+    await loadRecordings();
+  }),
+);
+
+el.delete.addEventListener('click', async () => {
+  if (!window.confirm('Удалить встречу, расшифровку и заметки? Аудио будет удалено.')) return;
+  const result = await window.mas.deleteRecording(selectedId);
+  if (result.error) {
+    el.actionStatus.textContent = `Ошибка удаления: ${result.error}`;
+    return;
+  }
+  log(`Удалена встреча ${selectedId}`);
+  selectedId = null;
+  currentDetail = null;
+  el.detail.hidden = true;
+  el.detailEmpty.hidden = false;
+  await loadRecordings();
+});
+
+// --- Настройки ---
+
+async function loadConfig() {
+  const config = await window.mas.getConfig();
+  settingsState = config;
+  return config;
+}
+
+el.settingsOpen.addEventListener('click', async () => {
+  const config = await loadConfig();
+  el.llmBase.value = config.settings.llmBaseUrl || '';
+  el.llmModel.value = config.settings.llmModel || '';
+  el.llmKey.value = '';
+  el.llmKey.placeholder = config.hasKeys.llm ? 'ключ сохранён (оставьте пустым)' : 'ключ не задан';
+  el.asrBase.value = config.settings.asrBaseUrl || '';
+  el.asrKey.value = '';
+  el.asrKey.placeholder = config.hasKeys.asr ? 'ключ сохранён (оставьте пустым)' : 'обычно не нужен';
+  el.settingsStatus.textContent = config.runtime
+    ? `LLM: ${config.runtime.llm.configured ? config.runtime.llm.model : 'ключ не задан'} · данные: ${config.dataDir}`
+    : 'sidecar недоступен';
+  el.settings.showModal();
+});
+
+el.settingsCancel.addEventListener('click', () => el.settings.close());
+el.settingsData.addEventListener('click', () => window.mas.openDataDir());
+
+el.settingsSave.addEventListener('click', async () => {
+  const patch = {
+    llmBaseUrl: el.llmBase.value,
+    llmModel: el.llmModel.value,
+    asrBaseUrl: el.asrBase.value,
+  };
+  if (el.llmKey.value) patch.llmApiKey = el.llmKey.value;
+  else if (settingsState?.hasKeys.llm) patch.llmApiKey = '***';
+  if (el.asrKey.value) patch.asrApiKey = el.asrKey.value;
+  else if (settingsState?.hasKeys.asr) patch.asrApiKey = '***';
+
+  el.settingsStatus.textContent = 'Сохранение и перезапуск sidecar…';
+  const saved = await window.mas.setConfig(patch);
+  if (saved.error) {
+    el.settingsStatus.textContent = `Ошибка: ${saved.error}`;
+    return;
+  }
+  const info = await window.mas.sidecarRestart();
+  renderSidecar(info);
+  if (info.ready) {
+    await loadModels();
+    await loadConfig();
+    el.settingsStatus.textContent = 'Сохранено. Sidecar перезапущен.';
+    setTimeout(() => el.settings.close(), 800);
+  } else {
+    el.settingsStatus.textContent = `Sidecar не стартовал: ${info.error || 'неизвестная ошибка'}`;
+  }
+});
 
 // --- События ---
 
@@ -466,6 +785,8 @@ el.start.addEventListener('click', start);
 el.stop.addEventListener('click', stop);
 el.model.addEventListener('change', updateModelHint);
 el.reloadModels.addEventListener('click', loadModels);
+el.refresh.addEventListener('click', () => loadRecordings(el.search.value.trim()));
+el.openData.addEventListener('click', () => window.mas.openDataDir());
 
 let searchTimer = null;
 el.search.addEventListener('input', () => {
@@ -473,14 +794,21 @@ el.search.addEventListener('input', () => {
   searchTimer = setTimeout(() => loadRecordings(el.search.value.trim()), 300);
 });
 
+window.mas.onToggle(() => {
+  if (running) stop();
+  else start();
+});
+
 window.mas.onSidecarStatus((info) => {
   renderSidecar(info);
-  if (info.ready) loadModels();
+  if (info.ready) {
+    loadModels();
+    loadConfig();
+  }
 });
 
 window.mas.onAutoTest(async (options = {}) => {
   const seconds = Number(el.seconds.value) || 10;
-  // Ждём список моделей: иначе выбранная модель не применится.
   await waitModels();
   if (options.model) {
     el.model.value = options.model;
@@ -500,9 +828,11 @@ window.mas.onAutoTest(async (options = {}) => {
 (async () => {
   const status = await window.mas.sidecarStatus();
   renderSidecar(status);
+  await listMics();
   if (status.ready) {
     await loadModels();
     await loadRecordings();
+    await loadConfig();
   } else {
     log('Sidecar не готов. Модели и расшифровка недоступны, запись WAV работает.');
   }

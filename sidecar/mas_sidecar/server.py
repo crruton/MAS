@@ -4,36 +4,42 @@
 PORT=<n>, чтобы оболочка его прочитала.
 
 Эндпоинты:
-  GET  /health              версия протокола и статус
-  GET  /models              список моделей: локальные и облачные
-  POST /recordings          создать запись
-  POST /recordings/{id}/chunk   принять PCM-кадр
-  POST /recordings/{id}/stop    завершить и расшифровать
-  GET  /recordings          список записей
-  GET  /recordings/{id}     состояние, сегменты, заметка
-  DELETE /recordings/{id}   удалить
-  GET  /search?q=           поиск по расшифровкам
+  GET  /health                       версия протокола и статус
+  GET  /config                       настройки LLM и ASR без секретов
+  GET  /models                       список моделей: локальные и облачные
+  POST /recordings                   создать запись
+  POST /recordings/{id}/chunk        принять PCM-кадр
+  POST /recordings/{id}/stop         завершить, расшифровать, собрать заметки
+  GET  /recordings                   список записей
+  GET  /recordings/{id}              состояние, сегменты, заметка
+  PATCH /recordings/{id}             переименовать
+  POST /recordings/{id}/note         собрать заметки через LLM
+  POST /recordings/{id}/retranscribe повторить расшифровку по сохранённому WAV
+  GET  /recordings/{id}/export.md    экспорт в Markdown
+  DELETE /recordings/{id}            удалить
+  GET  /search?q=                    поиск по расшифровкам
 """
 
 from __future__ import annotations
 
 import os
 import socket
-import sys
 import threading
-import time
 from pathlib import Path
+from urllib.parse import quote
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import PROTOCOL_VERSION, __version__
-from .models import DEFAULT_MODEL_ID, get_model, list_models
+from .export import safe_filename, to_markdown
+from .models import DEFAULT_MODEL_ID, ModelSpec, get_model, list_models
+from .notes import LLMConfig, NoteError, generate_note
 from .providers import AsrError, create_provider
-from .store import Store
-from .types import merge_channels
+from .store import Recording, Store
+from .types import AsrSegment, merge_channels
 
 SAMPLE_RATE = 48000
 
@@ -43,11 +49,15 @@ class CreateRecording(BaseModel):
     model_id: str = DEFAULT_MODEL_ID
 
 
-class ChunkMeta(BaseModel):
-    channel: str = Field(pattern="^(mic|system)$")
+class RenameRecording(BaseModel):
+    title: str = Field(min_length=0, max_length=200)
 
 
-def _model_to_dict(spec, available: bool, reason: str | None) -> dict:
+class RetranscribeRequest(BaseModel):
+    model_id: str | None = None
+
+
+def _model_to_dict(spec: ModelSpec, available: bool, reason: str | None) -> dict:
     return {
         "id": spec.id,
         "label": spec.label,
@@ -64,16 +74,32 @@ def _model_to_dict(spec, available: bool, reason: str | None) -> dict:
     }
 
 
-def _availability(spec) -> tuple[bool, str | None]:
+def _availability(spec: ModelSpec) -> tuple[bool, str | None]:
     """Проверяет, можно ли использовать модель прямо сейчас."""
     if spec.kind == "local":
         return True, None
     if spec.provider == "custom":
-        # Свой сервер: ключ не обязателен, адрес задаёт пользователь.
+        # Свой сервер: ключ не обязателен, но адрес нужен.
+        if not os.environ.get("MAS_ASR_BASE_URL"):
+            return False, "не задан адрес: переменная MAS_ASR_BASE_URL"
         return True, None
     if spec.key_env and not os.environ.get(spec.key_env):
         return False, f"нет ключа: задайте {spec.key_env}"
     return True, None
+
+
+def _segments_as_dicts(segments: list[AsrSegment]) -> list[dict]:
+    return [
+        {
+            "channel": segment.channel,
+            "start": segment.start,
+            "end": segment.end,
+            "text": segment.text,
+            "language": segment.language,
+            "probability": segment.probability,
+        }
+        for segment in segments
+    ]
 
 
 def create_app(data_dir: Path | None = None) -> FastAPI:
@@ -86,6 +112,47 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     app.state.buffers = {}
     app.state.lock = threading.Lock()
 
+    def _transcribe(
+        recording: Recording,
+        model_id: str,
+        channels: dict[str, np.ndarray],
+        sample_rate: int = SAMPLE_RATE,
+    ) -> list[AsrSegment]:
+        """Расшифровывает каналы и сохраняет сегменты. Бросает AsrError."""
+        spec = get_model(model_id)
+        available, reason = _availability(spec)
+        if not available:
+            raise AsrError(reason or f"Модель {model_id} недоступна")
+
+        store.set_status(recording.id, "transcribing")
+        provider = create_provider(
+            spec,
+            api_key=os.environ.get(spec.key_env) if spec.key_env else None,
+            base_url=os.environ.get("MAS_ASR_BASE_URL"),
+            api_model=os.environ.get("MAS_ASR_MODEL"),
+        )
+        results = []
+        for name, data in channels.items():
+            if data.size == 0:
+                continue
+            results.append(provider.transcribe(data, sample_rate, name))
+        merged = merge_channels(results)
+        store.replace_segments(recording.id, merged)
+        store.set_status(recording.id, "done")
+        return merged
+
+    def _auto_note(recording: Recording, segments: list[dict]) -> tuple[str | None, str | None]:
+        """Пробует собрать заметки. Ошибка не ломает расшифровку."""
+        config = LLMConfig.from_env()
+        if not config.configured or not segments:
+            return None, None
+        try:
+            markdown = generate_note(segments, recording.title, config=config)
+        except NoteError as error:
+            return None, str(error)
+        store.save_note(recording.id, markdown)
+        return markdown, None
+
     @app.get("/health")
     def health() -> dict:
         return {
@@ -93,6 +160,25 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "version": __version__,
             "protocol": PROTOCOL_VERSION,
             "data_dir": str(base),
+        }
+
+    @app.get("/config")
+    def config() -> dict:
+        llm = LLMConfig.from_env()
+        return {
+            "version": __version__,
+            "protocol": PROTOCOL_VERSION,
+            "data_dir": str(base),
+            "llm": {
+                "configured": llm.configured,
+                "base_url": llm.base_url,
+                "model": llm.model,
+                "key_source": llm.key_source,
+            },
+            "asr": {
+                "base_url": os.environ.get("MAS_ASR_BASE_URL"),
+                "api_key_present": bool(os.environ.get("MAS_ASR_API_KEY")),
+            },
         }
 
     @app.get("/models")
@@ -149,12 +235,10 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if buffers is None:
             raise HTTPException(status_code=409, detail="Запись уже завершена")
 
-        channels = {}
-        for name, chunks in buffers.items():
-            if not chunks:
-                channels[name] = np.zeros(0, dtype=np.float32)
-                continue
-            channels[name] = np.concatenate(chunks)
+        channels: dict[str, np.ndarray] = {}
+        for name in ("mic", "system"):
+            chunks = buffers.get(name) or []
+            channels[name] = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 
         duration = max((len(data) / SAMPLE_RATE for data in channels.values()), default=0.0)
         store.set_duration(recording_id, duration)
@@ -162,37 +246,15 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             recording_id,
             {name: {"samples": int(len(data)), "seconds": len(data) / SAMPLE_RATE} for name, data in channels.items()},
         )
+        # Аудио сохраняем всегда: это источник для повторной расшифровки.
+        for name, data in channels.items():
+            if data.size:
+                store.save_audio(recording_id, name, data, SAMPLE_RATE)
 
-        spec = get_model(recording.model_id)
-        available, reason = _availability(spec)
-        if not available:
-            store.set_status(recording_id, "pending", reason)
-            return {
-                "id": recording_id,
-                "status": "pending",
-                "duration": duration,
-                "error": reason,
-                "segments": [],
-            }
-
-        store.set_status(recording_id, "transcribing")
         try:
-            provider = create_provider(
-                spec,
-                api_key=os.environ.get(spec.key_env) if spec.key_env else None,
-                base_url=os.environ.get("MAS_ASR_BASE_URL"),
-                api_model=os.environ.get("MAS_ASR_MODEL"),
-            )
-            results = []
-            for name, data in channels.items():
-                if data.size == 0:
-                    continue
-                results.append(provider.transcribe(data, SAMPLE_RATE, name))
-            merged = merge_channels(results)
-            store.add_segments(recording_id, merged)
-            store.set_status(recording_id, "done")
-        except AsrError as error:
-            # Аудио уже сохранено в буфере записи, поэтому запись не теряется.
+            merged = _transcribe(recording, recording.model_id, channels)
+        except (AsrError, KeyError) as error:
+            # Аудио уже сохранено, поэтому запись не теряется.
             store.set_status(recording_id, "failed", str(error))
             return {
                 "id": recording_id,
@@ -200,18 +262,24 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                 "duration": duration,
                 "error": str(error),
                 "segments": [],
+                "note": None,
+                "note_error": None,
             }
 
+        segments = _segments_as_dicts(merged)
+        note, note_error = _auto_note(recording, segments)
         return {
             "id": recording_id,
             "status": "done",
             "duration": duration,
             "error": None,
-            "segments": store.get_segments(recording_id),
+            "segments": segments,
+            "note": note,
+            "note_error": note_error,
         }
 
     @app.get("/recordings")
-    def recordings(limit: int = 100) -> dict:
+    def recordings(limit: int = Query(default=100, ge=1, le=500)) -> dict:
         items = store.list_recordings(limit)
         return {
             "recordings": [
@@ -223,6 +291,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                     "status": item.status,
                     "model_id": item.model_id,
                     "error": item.error,
+                    "has_note": store.get_note(item.id) is not None,
+                    "has_audio": bool(store.list_audio_channels(item.id)),
                 }
                 for item in items
             ]
@@ -244,12 +314,94 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "channels": recording.channels,
             "segments": store.get_segments(recording_id),
             "note": store.get_note(recording_id),
+            "has_audio": bool(store.list_audio_channels(recording_id)),
         }
+
+    @app.patch("/recordings/{recording_id}")
+    def rename_recording(recording_id: str, payload: RenameRecording) -> dict:
+        if not store.update_title(recording_id, payload.title.strip()):
+            raise HTTPException(status_code=404, detail="Запись не найдена")
+        return {"id": recording_id, "title": payload.title.strip()}
+
+    @app.post("/recordings/{recording_id}/note")
+    def create_note(recording_id: str) -> dict:
+        recording = store.get_recording(recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="Запись не найдена")
+        segments = store.get_segments(recording_id)
+        if not segments:
+            raise HTTPException(status_code=409, detail="Нет расшифровки: сначала расшифруйте запись")
+
+        config = LLMConfig.from_env()
+        if not config.configured:
+            raise HTTPException(
+                status_code=503,
+                detail="Нет ключа LLM. Задайте MAS_LLM_API_KEY или OPENAI_API_KEY.",
+            )
+        try:
+            markdown = generate_note(segments, recording.title, config=config)
+        except NoteError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+        store.save_note(recording_id, markdown)
+        return {"id": recording_id, "note": markdown, "model": config.model}
+
+    @app.post("/recordings/{recording_id}/retranscribe")
+    def retranscribe(recording_id: str, payload: RetranscribeRequest | None = None) -> dict:
+        recording = store.get_recording(recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="Запись не найдена")
+
+        model_id = (payload.model_id if payload and payload.model_id else recording.model_id) or DEFAULT_MODEL_ID
+        try:
+            get_model(model_id)
+        except KeyError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+        channels: dict[str, np.ndarray] = {}
+        audio_rate = SAMPLE_RATE
+        for name in ("mic", "system"):
+            loaded = store.load_audio(recording_id, name)
+            if loaded is not None:
+                channels[name], audio_rate = loaded
+        if not channels:
+            raise HTTPException(
+                status_code=409,
+                detail="Аудио не найдено. Повторная расшифровка невозможна.",
+            )
+
+        try:
+            merged = _transcribe(recording, model_id, channels, audio_rate)
+        except (AsrError, KeyError) as error:
+            store.set_status(recording_id, "failed", str(error))
+            raise HTTPException(status_code=502, detail=str(error)) from error
+
+        return {
+            "id": recording_id,
+            "status": "done",
+            "model_id": model_id,
+            "segments": _segments_as_dicts(merged),
+        }
+
+    @app.get("/recordings/{recording_id}/export.md")
+    def export_markdown(recording_id: str) -> Response:
+        recording = store.get_recording(recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="Запись не найдена")
+        markdown = to_markdown(recording, store.get_segments(recording_id), store.get_note(recording_id))
+        filename = safe_filename(recording.title, recording.id)
+        disposition = f"attachment; filename=\"meeting-{recording.id}.md\"; filename*=UTF-8''{quote(filename)}"
+        return Response(
+            content=markdown,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": disposition},
+        )
 
     @app.delete("/recordings/{recording_id}")
     def delete_recording(recording_id: str) -> dict:
         if store.get_recording(recording_id) is None:
             raise HTTPException(status_code=404, detail="Запись не найдена")
+        with app.state.lock:
+            app.state.buffers.pop(recording_id, None)
         store.delete_recording(recording_id)
         return {"deleted": recording_id}
 

@@ -1,4 +1,17 @@
-const { app, BrowserWindow, ipcMain, desktopCapturer, session } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  desktopCapturer,
+  session,
+  Tray,
+  Menu,
+  nativeImage,
+  globalShortcut,
+  dialog,
+  powerSaveBlocker,
+  shell,
+} = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { Sidecar } = require('./sidecar');
@@ -6,8 +19,8 @@ const { Sidecar } = require('./sidecar');
 /**
  * MAS — оболочка.
  *
- * Этап 2: запись идёт в Python-sidecar, расшифровка локальная или облачная.
- * Модель выбирается в выпадающем списке: локальные и облачные в одном списке.
+ * Возможности: запись двух каналов, расшифровка, заметки, список встреч,
+ * экспорт в Markdown, трей с индикатором записи и глобальный хоткей.
  *
  * Правило деградации: если sidecar не поднялся, запись всё равно работает —
  * кадры пишутся в WAV на диск.
@@ -15,16 +28,198 @@ const { Sidecar } = require('./sidecar');
 
 const CHANNELS = 1;
 const BITS = 16;
+const HOTKEY = 'CommandOrControl+Alt+R';
+
+const isDev = !app.isPackaged;
+const USER_DATA = app.getPath('userData');
+const SETTINGS_FILE = path.join(USER_DATA, 'settings.json');
+const DATA_DIR = isDev ? path.join(app.getAppPath(), 'data') : path.join(USER_DATA, 'data');
+const OUT_DIR = isDev ? path.join(app.getAppPath(), 'recordings') : path.join(USER_DATA, 'recordings');
+const LOG_FILE = path.join(USER_DATA, 'mas.log');
+
+const DEFAULT_SETTINGS = {
+  llmBaseUrl: '',
+  llmModel: '',
+  llmApiKey: '',
+  asrBaseUrl: '',
+  asrApiKey: '',
+};
 
 let win = null;
+let tray = null;
 let sidecar = null;
 let currentRecordingId = null;
 let sampleRate = 48000;
+let isRecording = false;
+let isQuitting = false;
+let powerBlockerId = null;
+let settings = { ...DEFAULT_SETTINGS };
+
 const autoTest = process.argv.includes('--auto-test');
 // Модель для автотеста: --model=tiny. Без флага берётся модель по умолчанию.
 const autoTestModel = (process.argv.find((arg) => arg.startsWith('--model=')) || '').split('=')[1] || null;
 
-const OUT_DIR = path.join(app.getAppPath(), 'recordings');
+function logToFile(message) {
+  try {
+    fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} ${message}\n`, 'utf8');
+  } catch {
+    // Лог не должен ломать приложение.
+  }
+}
+
+process.on('uncaughtException', (error) => {
+  logToFile(`uncaught: ${error && error.stack ? error.stack : error}`);
+});
+process.on('unhandledRejection', (reason) => {
+  logToFile(`unhandled rejection: ${reason}`);
+});
+
+// --- Настройки ---
+
+function readSettings() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+    settings = { ...DEFAULT_SETTINGS, ...raw };
+  } catch {
+    settings = { ...DEFAULT_SETTINGS };
+  }
+  return settings;
+}
+
+function writeSettings(patch) {
+  const next = { ...settings, ...patch };
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    if (typeof next[key] !== 'string') next[key] = '';
+    next[key] = next[key].trim();
+  }
+  settings = next;
+  fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
+  const tmp = `${SETTINGS_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+  fs.renameSync(tmp, SETTINGS_FILE);
+  return settings;
+}
+
+/** Переменные окружения для sidecar: только заполненные значения. */
+function sidecarEnv() {
+  const env = {};
+  if (settings.llmBaseUrl) env.MAS_LLM_BASE_URL = settings.llmBaseUrl;
+  if (settings.llmModel) env.MAS_LLM_MODEL = settings.llmModel;
+  if (settings.llmApiKey) env.MAS_LLM_API_KEY = settings.llmApiKey;
+  if (settings.asrBaseUrl) env.MAS_ASR_BASE_URL = settings.asrBaseUrl;
+  if (settings.asrApiKey) env.MAS_ASR_API_KEY = settings.asrApiKey;
+  return env;
+}
+
+function createSidecar() {
+  const exeName = process.platform === 'win32' ? 'mas-sidecar.exe' : 'mas-sidecar';
+  const exePath = app.isPackaged ? path.join(process.resourcesPath, 'sidecar', exeName) : null;
+  return new Sidecar({
+    root: app.getAppPath(),
+    exePath,
+    dataDir: DATA_DIR,
+    env: sidecarEnv(),
+  });
+}
+
+// --- Трей ---
+
+function makeCircleIcon(color) {
+  const size = 16;
+  const buffer = Buffer.alloc(size * size * 4);
+  const [r, g, b] = color;
+  const cx = size / 2 - 0.5;
+  const cy = size / 2 - 0.5;
+  const radius = 6;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const distance = Math.hypot(x - cx, y - cy);
+      const index = (y * size + x) * 4;
+      // BGRA. Края сглаживаем по расстоянию.
+      const alpha = Math.max(0, Math.min(1, radius + 0.5 - distance));
+      buffer[index] = Math.round(b * alpha);
+      buffer[index + 1] = Math.round(g * alpha);
+      buffer[index + 2] = Math.round(r * alpha);
+      buffer[index + 3] = Math.round(255 * alpha);
+    }
+  }
+  return nativeImage.createFromBitmap(buffer, { width: size, height: size });
+}
+
+const ICONS = {
+  idle: makeCircleIcon([154, 163, 178]),
+  recording: makeCircleIcon([255, 92, 92]),
+};
+
+function trayMenu() {
+  return Menu.buildFromTemplate([
+    { label: 'Открыть MAS', click: showWindow },
+    {
+      label: isRecording ? 'Остановить запись' : 'Начать запись',
+      click: () => {
+        showWindow();
+        sendToggle();
+      },
+    },
+    { type: 'separator' },
+    { label: 'Папка данных', click: () => shell.openPath(DATA_DIR) },
+    { label: 'Журнал', click: () => shell.openPath(LOG_FILE) },
+    { type: 'separator' },
+    {
+      label: 'Выход',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+}
+
+function createTray() {
+  tray = new Tray(ICONS.idle);
+  tray.setToolTip('MAS — не записывает');
+  tray.setContextMenu(trayMenu());
+  tray.on('click', showWindow);
+}
+
+function setRecordingState(value) {
+  const next = Boolean(value);
+  if (next === isRecording) return;
+  isRecording = next;
+
+  if (tray) {
+    tray.setImage(next ? ICONS.recording : ICONS.idle);
+    tray.setToolTip(next ? 'MAS — идёт запись' : 'MAS — не записывает');
+    tray.setContextMenu(trayMenu());
+  }
+  if (win && !win.isDestroyed()) {
+    win.setTitle(next ? 'MAS — идёт запись' : 'MAS');
+  }
+  if (next && powerBlockerId === null) {
+    powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+  } else if (!next && powerBlockerId !== null) {
+    powerSaveBlocker.stop(powerBlockerId);
+    powerBlockerId = null;
+  }
+}
+
+function sendToggle() {
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('recording:toggle');
+  }
+}
+
+// --- Окно ---
+
+function showWindow() {
+  if (!win || win.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
 
 function wavHeader(dataBytes, rate, channels, bits) {
   const byteRate = (rate * channels * bits) / 8;
@@ -48,9 +243,12 @@ function wavHeader(dataBytes, rate, channels, bits) {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1000,
-    height: 760,
+    width: 1180,
+    height: 820,
+    minWidth: 900,
+    minHeight: 600,
     title: 'MAS',
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -59,14 +257,24 @@ function createWindow() {
     },
   });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+
+  win.once('ready-to-show', () => win.show());
+  win.on('close', (event) => {
+    // Закрытие окна прячет приложение в трей. Выход — через меню трея.
+    if (!isQuitting) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+
   win.webContents.on('did-finish-load', () => {
     if (autoTest) win.webContents.send('app:auto-test', { model: autoTestModel });
   });
 }
 
-app.whenReady().then(async () => {
-  fs.mkdirSync(OUT_DIR, { recursive: true });
+// --- Настройка сессии ---
 
+function configureDisplayMedia() {
   session.defaultSession.setDisplayMediaRequestHandler(
     (_request, callback) => {
       desktopCapturer
@@ -79,32 +287,60 @@ app.whenReady().then(async () => {
     },
     { useSystemPicker: false },
   );
+}
 
-  createWindow();
+// --- Старт приложения ---
 
-  // Sidecar стартует в фоне: окно не должно ждать Python.
-  sidecar = new Sidecar({ root: app.getAppPath() });
-  sidecar.start().then((info) => {
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('sidecar:status', info);
-    }
-  });
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
-});
-
-app.on('window-all-closed', () => {
-  if (sidecar) sidecar.stop();
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
   app.quit();
-});
+} else {
+  app.on('second-instance', () => showWindow());
 
-app.on('before-quit', () => {
-  if (sidecar) sidecar.stop();
-});
+  app.whenReady().then(async () => {
+    readSettings();
+    fs.mkdirSync(OUT_DIR, { recursive: true });
+    fs.mkdirSync(DATA_DIR, { recursive: true });
 
-// --- Sidecar ---
+    configureDisplayMedia();
+    createTray();
+    createWindow();
+
+    const registered = globalShortcut.register(HOTKEY, () => {
+      showWindow();
+      sendToggle();
+    });
+    if (!registered) logToFile(`Не удалось зарегистрировать хоткей ${HOTKEY}`);
+
+    sidecar = createSidecar();
+    sidecar.start().then((info) => {
+      if (win && !win.isDestroyed()) win.webContents.send('sidecar:status', info);
+    });
+
+    app.on('activate', () => showWindow());
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    if (sidecar) sidecar.stop();
+    if (powerBlockerId !== null) powerSaveBlocker.stop(powerBlockerId);
+  });
+
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
+    if (tray) tray.destroy();
+  });
+
+  // Приложение живёт в трее после закрытия окна.
+  app.on('window-all-closed', () => {});
+}
+
+// --- IPC: sidecar и данные ---
+
+function requireSidecar() {
+  if (!sidecar) throw new Error('Sidecar не инициализирован');
+  return sidecar;
+}
 
 ipcMain.handle('sidecar:status', async () => {
   if (!sidecar) return { ready: false, error: 'Sidecar не инициализирован' };
@@ -113,13 +349,15 @@ ipcMain.handle('sidecar:status', async () => {
 
 ipcMain.handle('sidecar:restart', async () => {
   if (sidecar) sidecar.stop();
-  sidecar = new Sidecar({ root: app.getAppPath() });
-  return sidecar.start();
+  sidecar = createSidecar();
+  const info = await sidecar.start();
+  if (win && !win.isDestroyed()) win.webContents.send('sidecar:status', info);
+  return info;
 });
 
 ipcMain.handle('models:list', async () => {
   try {
-    return await sidecar.request('/models');
+    return await requireSidecar().request('/models');
   } catch (error) {
     return { error: error.message, models: [], default: null };
   }
@@ -127,7 +365,7 @@ ipcMain.handle('models:list', async () => {
 
 ipcMain.handle('recordings:list', async () => {
   try {
-    return await sidecar.request('/recordings');
+    return await requireSidecar().request('/recordings');
   } catch (error) {
     return { error: error.message, recordings: [] };
   }
@@ -135,7 +373,7 @@ ipcMain.handle('recordings:list', async () => {
 
 ipcMain.handle('recordings:get', async (_event, id) => {
   try {
-    return await sidecar.request(`/recordings/${id}`);
+    return await requireSidecar().request(`/recordings/${id}`);
   } catch (error) {
     return { error: error.message };
   }
@@ -143,7 +381,71 @@ ipcMain.handle('recordings:get', async (_event, id) => {
 
 ipcMain.handle('recordings:delete', async (_event, id) => {
   try {
-    return await sidecar.request(`/recordings/${id}`, { method: 'DELETE' });
+    return await requireSidecar().request(`/recordings/${id}`, { method: 'DELETE' });
+  } catch (error) {
+    return { error: error.message };
+  }
+});
+
+ipcMain.handle('recordings:rename', async (_event, id, title) => {
+  try {
+    return await requireSidecar().request(`/recordings/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    });
+  } catch (error) {
+    return { error: error.message };
+  }
+});
+
+ipcMain.handle('notes:generate', async (_event, id) => {
+  try {
+    return await requireSidecar().request(`/recordings/${id}/note`, {
+      method: 'POST',
+      timeout: 180000,
+    });
+  } catch (error) {
+    return { error: error.message };
+  }
+});
+
+ipcMain.handle('recordings:retranscribe', async (_event, id, modelId) => {
+  try {
+    return await requireSidecar().request(`/recordings/${id}/retranscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model_id: modelId || null }),
+      timeout: 1800000,
+    });
+  } catch (error) {
+    return { error: error.message };
+  }
+});
+
+function safeFilename(title, id) {
+  const base = String(title || '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*-\s*/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[ .-]+|[ .-]+$/g, '')
+    .slice(0, 80);
+  return `${base || `встреча-${String(id).slice(0, 8)}`}.md`;
+}
+
+ipcMain.handle('recordings:export', async (_event, id) => {
+  try {
+    const detail = await requireSidecar().request(`/recordings/${id}`);
+    const markdown = await requireSidecar().requestText(`/recordings/${id}/export.md`);
+    const result = await dialog.showSaveDialog(win, {
+      title: 'Экспорт встречи',
+      defaultPath: path.join(app.getPath('downloads'), safeFilename(detail.title, id)),
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (result.canceled || !result.filePath) return { canceled: true };
+    fs.writeFileSync(result.filePath, markdown, 'utf8');
+    return { path: result.filePath };
   } catch (error) {
     return { error: error.message };
   }
@@ -151,11 +453,54 @@ ipcMain.handle('recordings:delete', async (_event, id) => {
 
 ipcMain.handle('search', async (_event, query) => {
   try {
-    return await sidecar.request(`/search?q=${encodeURIComponent(query)}`);
+    return await requireSidecar().request(`/search?q=${encodeURIComponent(query)}`);
   } catch (error) {
     return { error: error.message, results: [] };
   }
 });
+
+ipcMain.handle('config:get', async () => {
+  let runtime = null;
+  try {
+    runtime = await requireSidecar().request('/config');
+  } catch {
+    runtime = null;
+  }
+  return {
+    settings: { ...settings, llmApiKey: settings.llmApiKey ? '***' : '', asrApiKey: settings.asrApiKey ? '***' : '' },
+    hasKeys: {
+      llm: Boolean(settings.llmApiKey || process.env.MAS_LLM_API_KEY || process.env.OPENAI_API_KEY),
+      asr: Boolean(settings.asrApiKey || process.env.MAS_ASR_API_KEY),
+    },
+    sidecar: sidecar ? sidecar.info() : null,
+    runtime,
+    dataDir: DATA_DIR,
+  };
+});
+
+ipcMain.handle('config:set', async (_event, patch) => {
+  const allowed = {};
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    if (typeof patch?.[key] === 'string') allowed[key] = patch[key];
+  }
+  // Маска означает «не менять ключ».
+  if (allowed.llmApiKey === '***') delete allowed.llmApiKey;
+  if (allowed.asrApiKey === '***') delete allowed.asrApiKey;
+  writeSettings(allowed);
+  return { ok: true };
+});
+
+ipcMain.handle('app:openDataDir', async () => {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  return shell.openPath(DATA_DIR);
+});
+
+ipcMain.handle('app:quit', () => {
+  isQuitting = true;
+  app.quit();
+});
+
+ipcMain.on('recording:state', (_event, value) => setRecordingState(value));
 
 // --- Запись ---
 
@@ -180,10 +525,8 @@ ipcMain.handle('capture:start', async (_event, config) => {
   currentRecordingId = null;
   let sidecarError = null;
   try {
-    // Окно открывается быстрее, чем поднимается Python. Ждём готовности,
-    // иначе запись не попадёт в базу и расшифровки не будет.
-    await sidecar.waitReady(20000);
-    const created = await sidecar.request('/recordings', {
+    await requireSidecar().waitReady(20000);
+    const created = await requireSidecar().request('/recordings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title, model_id: modelId }),
@@ -192,6 +535,8 @@ ipcMain.handle('capture:start', async (_event, config) => {
   } catch (error) {
     sidecarError = error.message;
   }
+
+  setRecordingState(true);
 
   return {
     files,
@@ -203,15 +548,16 @@ ipcMain.handle('capture:start', async (_event, config) => {
   };
 });
 
-ipcMain.on('capture:chunk', (_event, channel, buffer, t) => {
+ipcMain.on('capture:chunk', (_event, channel, buffer) => {
   const w = writers.get(channel);
   if (!w) return;
   const chunk = Buffer.from(buffer);
   fs.writeSync(w.fd, chunk);
   w.bytes += chunk.length;
   w.chunks += 1;
-  if (w.firstT === null) w.firstT = t;
-  w.lastT = t;
+  const now = performance.now();
+  if (w.firstT === null) w.firstT = now;
+  w.lastT = now;
 
   // Параллельно отправляем кадр в sidecar. Ошибку сети не пробрасываем:
   // WAV уже записан, потеря кадра в sidecar не теряет аудио.
@@ -240,12 +586,13 @@ ipcMain.handle('capture:stop', async () => {
     };
   }
   writers.clear();
+  setRecordingState(false);
 
   let transcription = null;
   let transcriptionError = null;
   if (currentRecordingId) {
     try {
-      transcription = await sidecar.request(`/recordings/${currentRecordingId}/stop`, {
+      transcription = await requireSidecar().request(`/recordings/${currentRecordingId}/stop`, {
         method: 'POST',
         timeout: 600000,
       });
@@ -258,8 +605,4 @@ ipcMain.handle('capture:stop', async () => {
   currentRecordingId = null;
 
   return { channels: result, recordingId, transcription, transcriptionError };
-});
-
-ipcMain.handle('app:quit', () => {
-  app.quit();
 });

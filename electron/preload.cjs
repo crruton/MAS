@@ -7,8 +7,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('mas', {
   // Запись
   start: (config) => ipcRenderer.invoke('capture:start', config),
-  chunk: (channel, buffer, t) => ipcRenderer.send('capture:chunk', channel, buffer, t),
+  chunk: (channel, buffer) => ipcRenderer.send('capture:chunk', channel, buffer),
   stop: () => ipcRenderer.invoke('capture:stop'),
+  setRecordingState: (value) => ipcRenderer.send('recording:state', Boolean(value)),
+  onToggle: (cb) => ipcRenderer.on('recording:toggle', () => cb()),
 
   // Sidecar
   sidecarStatus: () => ipcRenderer.invoke('sidecar:status'),
@@ -17,11 +19,21 @@ contextBridge.exposeInMainWorld('mas', {
 
   // Модели: локальные и облачные в одном списке
   listModels: () => ipcRenderer.invoke('models:list'),
+
   // Записи
   listRecordings: () => ipcRenderer.invoke('recordings:list'),
   getRecording: (id) => ipcRenderer.invoke('recordings:get', id),
   deleteRecording: (id) => ipcRenderer.invoke('recordings:delete', id),
+  renameRecording: (id, title) => ipcRenderer.invoke('recordings:rename', id, title),
+  generateNote: (id) => ipcRenderer.invoke('notes:generate', id),
+  retranscribe: (id, modelId) => ipcRenderer.invoke('recordings:retranscribe', id, modelId),
+  exportRecording: (id) => ipcRenderer.invoke('recordings:export', id),
   search: (query) => ipcRenderer.invoke('search', query),
+
+  // Настройки и данные
+  getConfig: () => ipcRenderer.invoke('config:get'),
+  setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
+  openDataDir: () => ipcRenderer.invoke('app:openDataDir'),
 
   quit: () => ipcRenderer.invoke('app:quit'),
   onAutoTest: (cb) => ipcRenderer.on('app:auto-test', (_e, options) => cb(options || {})),

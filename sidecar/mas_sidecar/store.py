@@ -5,6 +5,10 @@ recordings, segments, notes. Поиск — FTS5 по тексту сегмен�
 
 Правило: аудио не теряется. Если расшифровка упала, файл остаётся на диске,
 а запись получает статус failed с текстом ошибки.
+
+Миграции: номер схемы хранится в ``PRAGMA user_version``. Новое изменение
+добавляется в ``MIGRATIONS`` с следующим номером. Старые базы обновляются
+при старте, данные не удаляются.
 """
 
 from __future__ import annotations
@@ -13,10 +17,13 @@ import json
 import sqlite3
 import time
 import uuid
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA = """
+import numpy as np
+
+SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS recordings (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT '',
@@ -48,6 +55,7 @@ CREATE TABLE IF NOT EXISTS notes (
 
 CREATE INDEX IF NOT EXISTS idx_segments_recording ON segments(recording_id, start);
 CREATE INDEX IF NOT EXISTS idx_notes_recording ON notes(recording_id);
+CREATE INDEX IF NOT EXISTS idx_recordings_started ON recordings(started_at DESC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
     text,
@@ -56,6 +64,25 @@ CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
     tokenize = 'unicode61'
 );
 """
+
+# Версия 2: быстрый поиск по заметкам не нужен, но нужен признак, что запись
+# отредактирована вручную. Колонка не влияет на чтение старых баз.
+SCHEMA_V2 = """
+ALTER TABLE recordings ADD COLUMN title_edited INTEGER NOT NULL DEFAULT 0;
+"""
+
+SCHEMA_V3 = """
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+MIGRATIONS: dict[int, str] = {
+    1: SCHEMA_V1,
+    2: SCHEMA_V2,
+    3: SCHEMA_V3,
+}
 
 
 @dataclass
@@ -68,6 +95,7 @@ class Recording:
     model_id: str
     error: str | None
     channels: dict
+    title_edited: int = 0
 
 
 class Store:
@@ -81,8 +109,27 @@ class Store:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.executescript(SCHEMA)
-        self._conn.commit()
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Применяет недостающие миграции по порядку."""
+        current = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        for version in sorted(MIGRATIONS):
+            if version <= current:
+                continue
+            try:
+                self._conn.executescript(MIGRATIONS[version])
+            except sqlite3.OperationalError as error:
+                # Повторный запуск на базе, созданной до появления миграций:
+                # колонка уже есть, но версия ещё не записана.
+                if "duplicate column name" not in str(error).lower():
+                    raise
+            self._conn.execute(f"PRAGMA user_version = {int(version)}")
+            self._conn.commit()
+
+    @property
+    def schema_version(self) -> int:
+        return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
 
     def close(self) -> None:
         self._conn.close()
@@ -121,12 +168,29 @@ class Store:
         )
         self._conn.commit()
 
+    def update_title(self, recording_id: str, title: str) -> bool:
+        cursor = self._conn.execute(
+            "UPDATE recordings SET title = ?, title_edited = 1 WHERE id = ?",
+            (title, recording_id),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
     def get_recording(self, recording_id: str) -> Recording | None:
         row = self._conn.execute(
             "SELECT * FROM recordings WHERE id = ?", (recording_id,)
         ).fetchone()
         if row is None:
             return None
+        return self._row_to_recording(row)
+
+    def list_recordings(self, limit: int = 100) -> list[Recording]:
+        rows = self._conn.execute(
+            "SELECT * FROM recordings ORDER BY started_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [self._row_to_recording(row) for row in rows]
+
+    def _row_to_recording(self, row: sqlite3.Row) -> Recording:
         return Recording(
             id=row["id"],
             title=row["title"],
@@ -136,33 +200,57 @@ class Store:
             model_id=row["model_id"],
             error=row["error"],
             channels=json.loads(row["channels"] or "{}"),
+            title_edited=int(row["title_edited"] or 0) if "title_edited" in row.keys() else 0,
         )
-
-    def list_recordings(self, limit: int = 100) -> list[Recording]:
-        rows = self._conn.execute(
-            "SELECT * FROM recordings ORDER BY started_at DESC LIMIT ?", (limit,)
-        ).fetchall()
-        return [
-            Recording(
-                id=row["id"],
-                title=row["title"],
-                started_at=row["started_at"],
-                duration=row["duration"],
-                status=row["status"],
-                model_id=row["model_id"],
-                error=row["error"],
-                channels=json.loads(row["channels"] or "{}"),
-            )
-            for row in rows
-        ]
 
     def delete_recording(self, recording_id: str) -> bool:
         self._conn.execute("DELETE FROM segments_fts WHERE recording_id = ?", (recording_id,))
+        self._conn.execute("DELETE FROM notes WHERE recording_id = ?", (recording_id,))
         self._conn.execute("DELETE FROM recordings WHERE id = ?", (recording_id,))
         self._conn.commit()
         for file in self.audio_dir.glob(f"{recording_id}-*.wav"):
             file.unlink(missing_ok=True)
         return True
+
+    # --- Аудио ---
+
+    def audio_path(self, recording_id: str, channel: str) -> Path:
+        return self.audio_dir / f"{recording_id}-{channel}.wav"
+
+    def save_audio(
+        self,
+        recording_id: str,
+        channel: str,
+        samples: np.ndarray,
+        sample_rate: int,
+    ) -> str:
+        """Сохраняет канал в WAV: 16 бит, моно. Нужно для повторной расшифровки."""
+        clipped = np.clip(samples, -1.0, 1.0)
+        pcm = (clipped * 32767).astype(np.int16)
+        target = self.audio_path(recording_id, channel)
+        with wave.open(str(target), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(sample_rate)
+            wav.writeframes(pcm.tobytes())
+        return str(target)
+
+    def load_audio(self, recording_id: str, channel: str) -> tuple[np.ndarray, int] | None:
+        target = self.audio_path(recording_id, channel)
+        if not target.exists():
+            return None
+        with wave.open(str(target), "rb") as wav:
+            rate = wav.getframerate()
+            frames = wav.readframes(wav.getnframes())
+        samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+        return samples, rate
+
+    def list_audio_channels(self, recording_id: str) -> list[str]:
+        channels: list[str] = []
+        for channel in ("mic", "system"):
+            if self.audio_path(recording_id, channel).exists():
+                channels.append(channel)
+        return channels
 
     # --- Сегменты ---
 
@@ -191,6 +279,15 @@ class Store:
             inserted += 1
         self._conn.commit()
         return inserted
+
+    def clear_segments(self, recording_id: str) -> None:
+        self._conn.execute("DELETE FROM segments_fts WHERE recording_id = ?", (recording_id,))
+        self._conn.execute("DELETE FROM segments WHERE recording_id = ?", (recording_id,))
+        self._conn.commit()
+
+    def replace_segments(self, recording_id: str, segments: list) -> int:
+        self.clear_segments(recording_id)
+        return self.add_segments(recording_id, segments)
 
     def get_segments(self, recording_id: str) -> list[dict]:
         rows = self._conn.execute(
@@ -230,3 +327,17 @@ class Store:
             (recording_id,),
         ).fetchone()
         return row["markdown"] if row else None
+
+    # --- Настройки ---
+
+    def set_setting(self, key: str, value: str) -> None:
+        self._conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        self._conn.commit()
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        row = self._conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default

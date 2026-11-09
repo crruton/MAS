@@ -12,38 +12,43 @@
         <h1>MAS</h1>
         <p class="sub">My automated speechkit. Запись, расшифровка, заметки.</p>
       </div>
-      <div id="sidecar-badge" class="badge">sidecar: проверка…</div>
+      <div class="header-actions">
+        <span id="sidecar-badge" class="badge">sidecar: проверка…</span>
+        <button id="settings-open" title="Настройки LLM и sidecar">Настройки</button>
+      </div>
     </header>
 
+    <div id="rec-banner" class="rec-banner" hidden>
+      <span class="rec-dot"></span>
+      <strong>Идёт запись</strong>
+      <span id="rec-time" class="rec-time">0.0 с</span>
+      <span class="rec-hint">Остановить можно кнопкой, из трея или по Ctrl+Alt+R</span>
+    </div>
+
     <section class="panel">
-      <div class="row">
-        <label for="model">Модель расшифровки</label>
-        <select id="model" class="grow">
+      <div class="row wrap">
+        <label for="title">Название встречи</label>
+        <input id="title" type="text" class="grow" placeholder="например, планёрка 9 ноября" />
+
+        <label for="model">Модель</label>
+        <select id="model">
           <option value="">загрузка…</option>
         </select>
         <button id="reload-models" title="Обновить список моделей">↻</button>
       </div>
       <p id="model-hint" class="hint"></p>
 
-      <div class="row">
-        <label for="title">Название встречи</label>
-        <input id="title" type="text" class="grow" placeholder="например, планёрка 7 ноября" />
-      </div>
-
-      <div class="row">
+      <div class="row wrap">
         <label for="mic-device">Микрофон</label>
         <select id="mic-device" class="grow">
           <option value="">по умолчанию</option>
         </select>
-      </div>
 
-      <div class="row">
         <button id="start" class="primary">Начать запись</button>
         <button id="stop" disabled>Остановить</button>
         <span id="timer" class="timer">0.0 с</span>
-      </div>
-      <div class="row">
-        <label for="seconds">Длительность автотеста, с</label>
+
+        <label for="seconds" class="muted-label">автотест, с</label>
         <input id="seconds" type="number" value="10" min="3" max="120" />
       </div>
     </section>
@@ -61,30 +66,107 @@
       </div>
     </section>
 
-    <section class="panel">
-      <div class="row">
-        <h2 class="section-title">Расшифровка</h2>
-        <span id="transcript-status" class="hint"></span>
-      </div>
-      <div id="transcript" class="transcript">
-        <p class="empty">Расшифровка появится после остановки записи.</p>
-      </div>
-    </section>
+    <main class="layout">
+      <section class="panel list-pane">
+        <div class="row">
+          <h2 class="section-title">Встречи</h2>
+          <button id="refresh" class="small" title="Обновить список">↻</button>
+        </div>
+        <input id="search" type="search" placeholder="поиск по расшифровкам" class="full" />
+        <div id="recordings" class="recordings">
+          <p class="empty">Записей пока нет.</p>
+        </div>
+      </section>
 
-    <section class="panel">
-      <div class="row">
-        <h2 class="section-title">Встречи</h2>
-        <input id="search" type="search" class="grow" placeholder="поиск по расшифровкам" />
-      </div>
-      <div id="recordings" class="recordings">
-        <p class="empty">Записей пока нет.</p>
-      </div>
-    </section>
+      <section class="panel detail-pane">
+        <div id="detail-empty" class="empty-state">
+          <p class="empty">Выберите встречу слева или начните запись.</p>
+          <p class="hint">Заметки собирает LLM с OpenAI-совместимым API. Расшифровка работает локально.</p>
+        </div>
+
+        <div id="detail" hidden>
+          <div class="detail-head">
+            <input id="detail-title" type="text" class="grow" />
+            <button id="rename" class="small">Сохранить название</button>
+          </div>
+          <p id="detail-meta" class="rec-meta"></p>
+
+          <div class="actions">
+            <button id="note-generate">Собрать заметки</button>
+            <button id="retranscribe">Расшифровать заново</button>
+            <button id="export">Экспорт .md</button>
+            <button id="delete" class="danger">Удалить</button>
+          </div>
+          <p id="action-status" class="hint"></p>
+
+          <h2 class="section-title">Заметки</h2>
+          <div id="note" class="note"><p class="empty">Заметок нет.</p></div>
+
+          <h2 class="section-title">Расшифровка</h2>
+          <div id="transcript" class="transcript">
+            <p class="empty">Расшифровка появится после остановки записи.</p>
+          </div>
+        </div>
+      </section>
+    </main>
 
     <section class="log">
-      <h2>Журнал</h2>
+      <div class="row">
+        <h2 class="section-title">Журнал</h2>
+        <button id="open-data" class="small">Папка данных</button>
+      </div>
       <pre id="log"></pre>
     </section>
+
+    <dialog id="settings">
+      <form id="settings-form" method="dialog">
+        <h2>Настройки</h2>
+
+        <fieldset>
+          <legend>Заметки (LLM)</legend>
+          <p class="hint">
+            Любой OpenAI-совместимый сервер: OpenAI, OpenRouter, Ollama, LM Studio, vLLM.
+            Ключ хранится только на этом компьютере.
+          </p>
+          <div class="row">
+            <label for="llm-base">Адрес API</label>
+            <input id="llm-base" type="text" class="grow" placeholder="https://api.openai.com/v1" />
+          </div>
+          <div class="row">
+            <label for="llm-model">Модель</label>
+            <input id="llm-model" type="text" class="grow" placeholder="gpt-4o-mini" />
+          </div>
+          <div class="row">
+            <label for="llm-key">Ключ</label>
+            <input id="llm-key" type="password" class="grow" placeholder="ключ не задан" autocomplete="off" />
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Свой сервер расшифровки</legend>
+          <p class="hint">
+            Нужен только для модели «Свой OpenAI-совместимый сервер». Для локальных
+            моделей faster-whisper и облачных OpenAI/Groq эти поля не нужны.
+          </p>
+          <div class="row">
+            <label for="asr-base">Адрес API</label>
+            <input id="asr-base" type="text" class="grow" placeholder="http://127.0.0.1:8001/v1" />
+          </div>
+          <div class="row">
+            <label for="asr-key">Ключ</label>
+            <input id="asr-key" type="password" class="grow" placeholder="обычно не нужен" autocomplete="off" />
+          </div>
+        </fieldset>
+
+        <p id="settings-status" class="hint"></p>
+
+        <div class="row end">
+          <button type="button" id="settings-data">Папка данных</button>
+          <button type="button" id="settings-cancel">Отмена</button>
+          <button type="button" id="settings-save" class="primary">Сохранить и перезапустить sidecar</button>
+        </div>
+      </form>
+    </dialog>
 
     <script src="renderer.js"></script>
   </body>

@@ -1,6 +1,6 @@
 {
   "name": "mas",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "MAS — My automated speechkit. Local meeting recorder, transcriber and note taker",
   "license": "MIT",
@@ -19,12 +19,60 @@
     "sidecar:install": "python -m pip install -r sidecar/requirements-dev.txt",
     "sidecar:test": "python -m pytest sidecar/tests -q",
     "asr:check": "python scripts/check-asr.py",
-    "speech": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-speech.ps1"
+    "speech": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-speech.ps1",
+    "build:sidecar": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-sidecar.ps1",
+    "build:app": "electron-builder --win nsis",
+    "build": "npm run build:sidecar && npm run build:app"
   },
   "devDependencies": {
-    "electron": "^38.0.0"
+    "electron": "^38.0.0",
+    "electron-builder": "^26.18.0"
   },
   "engines": {
     "node": ">=20"
+  },
+  "build": {
+    "appId": "ru.crruton.mas",
+    "productName": "MAS",
+    "asar": true,
+    "directories": {
+      "output": "release",
+      "buildResources": "electron/build"
+    },
+    "files": [
+      "electron/**/*",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "sidecar/dist/mas-sidecar",
+        "to": "sidecar",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "electron/build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MAS-${version}-setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MAS",
+      "deleteAppDataOnUninstall": false
+    }
   }
 }

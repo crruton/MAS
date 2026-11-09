@@ -1,0 +1,185 @@
+"""Заметки по расшифровке через OpenAI-совместимый API.
+
+Правило деградации: если ключа нет, сеть недоступна или сервер ответил
+ошибкой, поднимается ``NoteError`` с понятным текстом. Расшифровка при этом
+не теряется: она уже сохранена в SQLite.
+
+Провайдер один — ``POST {base_url}/chat/completions``. Этого достаточно для
+OpenAI, OpenRouter, Ollama, LM Studio и vLLM. Ключ берётся из окружения,
+чтобы не хранить секреты в базе и в репозитории.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+DEFAULT_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_MODEL = "gpt-4o-mini"
+PROMPT_FILE = "meeting_default.md"
+
+FALLBACK_PROMPT = """Ты помощник, который делает заметки по встрече на русском языке.
+Верни только Markdown: краткое резюме, решения, задачи с ответственными и
+сроками, открытые вопросы. Не выдумывай факты, которых нет в расшифровке."""
+
+
+class NoteError(RuntimeError):
+    """Ошибка генерации заметок с понятным пользователю текстом."""
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    """Настройки LLM из переменных окружения."""
+
+    base_url: str
+    model: str
+    api_key: str | None
+    timeout: float = 120.0
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.api_key)
+
+    @property
+    def key_source(self) -> str | None:
+        """Имя переменной, из которой взят ключ. Само значение не раскрываем."""
+        if os.environ.get("MAS_LLM_API_KEY"):
+            return "MAS_LLM_API_KEY"
+        if os.environ.get("OPENAI_API_KEY"):
+            return "OPENAI_API_KEY"
+        return None
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> "LLMConfig":
+        source = env if env is not None else os.environ
+        raw_timeout = source.get("MAS_LLM_TIMEOUT") or "120"
+        try:
+            timeout = max(5.0, float(raw_timeout))
+        except ValueError:
+            timeout = 120.0
+        return cls(
+            base_url=(source.get("MAS_LLM_BASE_URL") or DEFAULT_BASE_URL).rstrip("/"),
+            model=source.get("MAS_LLM_MODEL") or DEFAULT_MODEL,
+            api_key=source.get("MAS_LLM_API_KEY") or source.get("OPENAI_API_KEY"),
+            timeout=timeout,
+        )
+
+
+def _prompt_path() -> Path:
+    return Path(__file__).resolve().with_name("prompts") / PROMPT_FILE
+
+
+def load_system_prompt() -> str:
+    """Читает промпт из пакета. Если файла нет, работает встроенный текст."""
+    try:
+        text = _prompt_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return FALLBACK_PROMPT
+    return text or FALLBACK_PROMPT
+
+
+def _speaker(segment: Any) -> str:
+    channel = segment.get("channel") if isinstance(segment, dict) else getattr(segment, "channel", "")
+    return "Вы" if channel == "mic" else "Собеседник"
+
+
+def _text(segment: Any) -> str:
+    value = segment.get("text") if isinstance(segment, dict) else getattr(segment, "text", "")
+    return str(value or "").strip()
+
+
+def _start(segment: Any) -> float:
+    value = segment.get("start") if isinstance(segment, dict) else getattr(segment, "start", 0.0)
+    try:
+        return max(0.0, float(value or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def format_transcript(segments: list[Any]) -> str:
+    """Собирает расшифровку в текст с таймкодами и метками говорящих."""
+    lines: list[str] = []
+    for segment in segments:
+        text = _text(segment)
+        if not text:
+            continue
+        position = int(_start(segment))
+        minutes, seconds = divmod(position, 60)
+        lines.append(f"[{minutes:02d}:{seconds:02d}] {_speaker(segment)}: {text}")
+    return "\n".join(lines)
+
+
+def build_messages(segments: list[Any], title: str) -> list[dict[str, str]]:
+    transcript = format_transcript(segments)
+    user = (
+        f"Название встречи: {title.strip() or 'без названия'}\n\n"
+        f"Расшифровка:\n{transcript}"
+    )
+    return [
+        {"role": "system", "content": load_system_prompt()},
+        {"role": "user", "content": user},
+    ]
+
+
+def generate_note(
+    segments: list[Any],
+    title: str = "",
+    config: LLMConfig | None = None,
+    client: Any | None = None,
+) -> str:
+    """Возвращает Markdown с заметками. Бросает ``NoteError`` при ошибке."""
+    settings = config or LLMConfig.from_env()
+    if not settings.configured:
+        raise NoteError(
+            "Нет ключа LLM. Задайте MAS_LLM_API_KEY или OPENAI_API_KEY "
+            "в настройках приложения или в окружении."
+        )
+    if not any(_text(segment) for segment in segments):
+        raise NoteError("В расшифровке нет текста. Заметки не из чего собирать.")
+
+    payload = {
+        "model": settings.model,
+        "messages": build_messages(segments, title),
+        "temperature": 0.2,
+    }
+    http = client or httpx
+    try:
+        response = http.post(
+            f"{settings.base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.api_key}"},
+            json=payload,
+            timeout=settings.timeout,
+        )
+    except httpx.TimeoutException as error:
+        raise NoteError(
+            f"LLM не ответила за {settings.timeout:.0f} с. "
+            "Проверьте сеть или выберите локальную модель."
+        ) from error
+    except httpx.HTTPError as error:
+        raise NoteError(f"Сеть недоступна для LLM: {error}") from error
+
+    if response.status_code == 401:
+        raise NoteError("Ключ LLM отклонён сервером. Проверьте ключ в настройках.")
+    if response.status_code == 429:
+        raise NoteError("Превышен лимит запросов LLM. Повторите позже.")
+    if response.status_code >= 400:
+        raise NoteError(f"LLM вернула {response.status_code}: {response.text[:300]}")
+
+    try:
+        body = response.json()
+    except ValueError as error:
+        raise NoteError(f"LLM вернула не JSON: {response.text[:200]}") from error
+
+    try:
+        content = body["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as error:
+        raise NoteError("LLM вернула ответ без текста заметок.") from error
+
+    markdown = str(content or "").strip()
+    if not markdown:
+        raise NoteError("LLM вернула пустой ответ.")
+    return markdown

@@ -21,3 +21,5 @@ ADR фиксируют решения, которые дорого менять:
 | [0003](0003-dva-kanala-vmesto-diarizacii.md) | Два канала вместо диаризации на первом этапе | accepted | 2026-11-07 |
 | [0004](0004-obshchij-audiocontext.md) | Один общий AudioContext на оба канала | accepted | 2026-11-07 |
 | [0005](0005-edinyj-reestr-modelej.md) | Единый реестр моделей: локальные и облачные | accepted | 2026-11-08 |
+| [0006](0006-zametki-cherez-llm.md) | Заметки через LLM с OpenAI-совместимым API | accepted | 2026-11-09 |
+| [0007](0007-sborka-i-vypusk.md) | Сборка и выпуск: PyInstaller и electron-builder | accepted | 2026-11-09 |

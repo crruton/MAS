@@ -5,6 +5,10 @@ out/
 release/
 build/
 
+# Иконки сборки: каталог называется build, но нужен в git
+!electron/build/
+!electron/build/icon.png
+
 # Логи
 *.log
 npm-debug.log*

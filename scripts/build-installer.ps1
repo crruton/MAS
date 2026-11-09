@@ -1,4 +1,4 @@
-# Собирает sidecar и установщик Windows.
+﻿# Собирает sidecar и установщик Windows.
 #
 # Запуск из корня репозитория:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1

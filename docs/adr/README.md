@@ -23,3 +23,4 @@ ADR фиксируют решения, которые дорого менять:
 | [0005](0005-edinyj-reestr-modelej.md) | Единый реестр моделей: локальные и облачные | accepted | 2026-11-08 |
 | [0006](0006-zametki-cherez-llm.md) | Заметки через LLM с OpenAI-совместимым API | accepted | 2026-11-09 |
 | [0007](0007-sborka-i-vypusk.md) | Сборка и выпуск: PyInstaller и electron-builder | accepted | 2026-11-09 |
+| [0008](0008-doverie-tls-dlya-llm.md) | Проверка TLS для LLM через системное хранилище | accepted | 2026-11-09 |

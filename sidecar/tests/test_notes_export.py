@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 
 from mas_sidecar.export import safe_filename, stamp, to_markdown
 from mas_sidecar.models import DEFAULT_MODEL_ID
-from mas_sidecar.notes import LLMConfig, NoteError, format_transcript, generate_note
+from mas_sidecar.notes import (
+    LLMConfig,
+    NoteError,
+    format_transcript,
+    generate_note,
+    tls_verify,
+)
 from mas_sidecar.server import create_app
 from mas_sidecar.store import Store
 from mas_sidecar.types import AsrResult, AsrSegment
@@ -76,6 +82,43 @@ def test_generate_note_success():
     assert kwargs["json"]["model"] == "test-model"
     assert kwargs["headers"]["Authorization"] == "Bearer secret"
     assert "Планёрка" in kwargs["json"]["messages"][1]["content"]
+    assert "verify" in kwargs
+
+
+def test_tls_verify_uses_custom_ca_bundle(monkeypatch, tmp_path):
+    bundle = tmp_path / "ca.pem"
+    monkeypatch.setenv("MAS_LLM_CA_BUNDLE", str(bundle))
+    assert tls_verify() == str(bundle)
+
+
+def test_tls_verify_allows_explicit_insecure(monkeypatch):
+    monkeypatch.delenv("MAS_LLM_CA_BUNDLE", raising=False)
+    monkeypatch.setenv("MAS_LLM_INSECURE", "1")
+    assert tls_verify() is False
+
+
+def test_tls_verify_defaults_to_verification(monkeypatch):
+    monkeypatch.delenv("MAS_LLM_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("MAS_LLM_INSECURE", raising=False)
+    assert tls_verify() is not False
+
+
+def test_generate_note_explains_certificate_error(monkeypatch):
+    import httpx
+
+    config = LLMConfig(base_url="http://llm/v1", model="m", api_key="k")
+
+    class FailingClient:
+        def post(self, url, **kwargs):
+            raise httpx.ConnectError("CERTIFICATE_VERIFY_FAILED: unable to get local issuer")
+
+    with pytest.raises(NoteError, match="MAS_LLM_CA_BUNDLE"):
+        generate_note(
+            [{"channel": "mic", "start": 0, "text": "x"}],
+            "t",
+            config=config,
+            client=FailingClient(),
+        )
 
 
 def test_generate_note_maps_auth_error():

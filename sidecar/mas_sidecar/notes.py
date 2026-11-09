@@ -12,6 +12,7 @@ OpenAI, OpenRouter, Ollama, LM Studio и vLLM. Ключ берётся из ок
 from __future__ import annotations
 
 import os
+import ssl
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,33 @@ class LLMConfig:
 
 def _prompt_path() -> Path:
     return Path(__file__).resolve().with_name("prompts") / PROMPT_FILE
+
+
+def tls_verify() -> bool | str | ssl.SSLContext:
+    """Возвращает параметр ``verify`` для httpx.
+
+    Порядок выбора:
+
+    1. ``MAS_LLM_CA_BUNDLE`` — путь к своему CA-файлу;
+    2. ``MAS_LLM_INSECURE=1`` — отключить проверку явно (крайний случай);
+    3. системное хранилище сертификатов через ``truststore``;
+    4. встроенный набор ``certifi``, если ``truststore`` недоступен.
+
+    Системное хранилище нужно потому, что корпоративные и национальные CA
+    часто установлены в Windows, но отсутствуют в ``certifi``.
+    """
+    bundle = (os.environ.get("MAS_LLM_CA_BUNDLE") or "").strip()
+    if bundle:
+        return bundle
+    insecure = (os.environ.get("MAS_LLM_INSECURE") or "").strip().lower()
+    if insecure in {"1", "true", "yes", "on"}:
+        return False
+    try:
+        import truststore
+
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:  # noqa: BLE001 — нет пакета или ОС без поддержки
+        return True
 
 
 def load_system_prompt() -> str:
@@ -153,6 +181,7 @@ def generate_note(
             headers={"Authorization": f"Bearer {settings.api_key}"},
             json=payload,
             timeout=settings.timeout,
+            verify=tls_verify(),
         )
     except httpx.TimeoutException as error:
         raise NoteError(
@@ -160,6 +189,12 @@ def generate_note(
             "Проверьте сеть или выберите локальную модель."
         ) from error
     except httpx.HTTPError as error:
+        text = str(error)
+        if "CERTIFICATE_VERIFY_FAILED" in text:
+            raise NoteError(
+                "Не удалось проверить сертификат LLM. Установите корневой "
+                "сертификат в систему или задайте MAS_LLM_CA_BUNDLE."
+            ) from error
         raise NoteError(f"Сеть недоступна для LLM: {error}") from error
 
     if response.status_code == 401:

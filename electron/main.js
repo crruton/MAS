@@ -78,8 +78,11 @@ process.on('unhandledRejection', (reason) => {
 
 function readSettings() {
   try {
-    const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-    settings = { ...DEFAULT_SETTINGS, ...raw };
+    let raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
+    // Блокнот и PowerShell могут записать BOM. JSON.parse на нём падает.
+    if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
+    const parsed = JSON.parse(raw);
+    settings = { ...DEFAULT_SETTINGS, ...parsed };
   } catch {
     settings = { ...DEFAULT_SETTINGS };
   }

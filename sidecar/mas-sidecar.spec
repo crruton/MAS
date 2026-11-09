@@ -35,6 +35,7 @@ for package in (
     hiddenimports += pkg_hidden
 
 hiddenimports += collect_submodules("uvicorn")
+hiddenimports += collect_submodules("truststore")
 hiddenimports += [
     "mas_sidecar.server",
     "mas_sidecar.store",

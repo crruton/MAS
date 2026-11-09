@@ -8,22 +8,6 @@
 
 ## [Unreleased]
 
-### Fixed
-
-- Настройки приложения читались с пустыми значениями, если `settings.json`
-  записан с BOM. Теперь BOM отбрасывается перед `JSON.parse`.
-- LLM по HTTPS отклонялась с `CERTIFICATE_VERIFY_FAILED`, если корневой
-  сертификат есть в Windows, но отсутствует в `certifi`. Sidecar теперь
-  использует системное хранилище через `truststore`. Свой CA задаётся
-  переменной `MAS_LLM_CA_BUNDLE`. См. ADR 0008.
-- CI падал на шаге сборки: electron-builder пытался неявно опубликовать
-  релиз без `GH_TOKEN`. Исправлено флагом `--publish never`.
-- Иконка `electron/build/icon.png` не попадала в git из-за правила `build/`.
-  Исправлено отрицанием в `.gitignore`.
-- `build-sidecar.ps1` и `build-installer.ps1` не разбирались Windows
-  PowerShell 5.1: кириллица без BOM читалась как ANSI. Скрипты сохранены
-  в UTF-8 с BOM.
-
 ## [0.2.0] - 2026-11-09
 
 ### Added
@@ -161,3 +145,16 @@
   переименованием.
 - Sidecar мог не успеть подняться к началу записи. Исправлено ожиданием
   `waitReady` перед созданием записи.
+- Настройки приложения читались с пустыми значениями, если `settings.json`
+  записан с BOM. Теперь BOM отбрасывается перед `JSON.parse`.
+- LLM по HTTPS отклонялась с `CERTIFICATE_VERIFY_FAILED`, если корневой
+  сертификат есть в Windows, но отсутствует в `certifi`. Sidecar теперь
+  использует системное хранилище через `truststore`. Свой CA задаётся
+  переменной `MAS_LLM_CA_BUNDLE`. См. ADR 0008.
+- CI падал на шаге сборки: electron-builder пытался неявно опубликовать
+  релиз без `GH_TOKEN`. Исправлено флагом `--publish never`.
+- Иконка `electron/build/icon.png` не попадала в git из-за правила `build/`.
+  Исправлено отрицанием в `.gitignore`.
+- `build-sidecar.ps1` и `build-installer.ps1` не разбирались Windows
+  PowerShell 5.1: кириллица без BOM читалась как ANSI. Скрипты сохранены
+  в UTF-8 с BOM.

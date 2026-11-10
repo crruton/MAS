@@ -1,16 +1,17 @@
 :root {
   color-scheme: dark;
-  --bg: #14161a;
-  --panel: #1c1f26;
-  --panel-2: #22262e;
-  --line: #2b303a;
-  --line-soft: #23272f;
-  --text: #e6e8ec;
-  --muted: #9aa3b2;
-  --accent: #4c8dff;
-  --system: #35c48a;
-  --warn: #ffb454;
-  --danger: #ff5c5c;
+  --bg: #080b09;
+  --panel: #0f1511;
+  --panel-2: #151e18;
+  --line: #26382d;
+  --line-soft: #1b2a21;
+  --text: #e6f2ea;
+  --muted: #90a89a;
+  --accent: #3ddc84;
+  --accent-strong: #2fc873;
+  --system: #7be3b2;
+  --warn: #f2b45c;
+  --danger: #ff6470;
 }
 
 * {
@@ -20,7 +21,10 @@
 body {
   margin: 0;
   padding: 20px 24px 40px;
-  background: var(--bg);
+  background:
+    radial-gradient(1100px 420px at 75% -10%, rgba(61, 220, 132, 0.10), transparent 65%),
+    var(--bg);
+  background-attachment: fixed;
   color: var(--text);
   font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
 }
@@ -36,6 +40,8 @@ header {
 header h1 {
   margin: 0 0 2px;
   font-size: 20px;
+  color: var(--accent);
+  letter-spacing: 0.04em;
 }
 
 .header-actions {
@@ -61,8 +67,8 @@ header h1 {
 }
 
 .badge.ok {
-  border-color: #2c6b4f;
-  color: var(--system);
+  border-color: #2f6b4d;
+  color: var(--accent);
 }
 
 .badge.bad {
@@ -177,7 +183,7 @@ button {
   padding: 8px 16px;
   border-radius: 8px;
   border: 1px solid var(--line);
-  background: #262b34;
+  background: #17211b;
   color: var(--text);
   font-size: 14px;
   font-family: inherit;
@@ -196,7 +202,8 @@ button:disabled {
 button.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: #05130b;
+  font-weight: 600;
 }
 
 button.danger {
@@ -222,7 +229,7 @@ select {
   padding: 7px 10px;
   border-radius: 7px;
   border: 1px solid var(--line);
-  background: #12141a;
+  background: #0a100c;
   color: var(--text);
   font-size: 14px;
   font-family: inherit;
@@ -238,7 +245,7 @@ select {
 
 select option,
 select optgroup {
-  background: #12141a;
+  background: #0a100c;
   color: var(--text);
 }
 
@@ -288,7 +295,7 @@ select optgroup {
 .bar {
   height: 10px;
   border-radius: 5px;
-  background: #12141a;
+  background: #0a100c;
   overflow: hidden;
 }
 
@@ -357,12 +364,13 @@ select optgroup {
 }
 
 .recording:hover {
-  background: #21252d;
+  background: #16221b;
 }
 
 .recording.selected {
-  background: #223052;
+  background: #173b29;
   border-bottom-color: transparent;
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .recording.search-hit {
@@ -385,7 +393,7 @@ select optgroup {
 .rec-text {
   margin-top: 4px;
   font-size: 13px;
-  color: #c8cdd6;
+  color: #b9cec1;
 }
 
 .detail-pane {
@@ -433,7 +441,7 @@ select optgroup {
   margin-bottom: 16px;
   border: 1px solid var(--line-soft);
   border-radius: 9px;
-  background: #191c22;
+  background: #0d1510;
   font-size: 13.5px;
   line-height: 1.6;
 }
@@ -468,7 +476,7 @@ select optgroup {
 .note code {
   padding: 1px 5px;
   border-radius: 4px;
-  background: #12141a;
+  background: #0a100c;
   font: 12.5px "Cascadia Mono", Consolas, monospace;
 }
 

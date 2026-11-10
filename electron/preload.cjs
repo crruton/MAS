@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('mas', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
   openDataDir: () => ipcRenderer.invoke('app:openDataDir'),
+  openExportDir: () => ipcRenderer.invoke('app:openExportDir'),
 
   quit: () => ipcRenderer.invoke('app:quit'),
   onAutoTest: (cb) => ipcRenderer.on('app:auto-test', (_e, options) => cb(options || {})),

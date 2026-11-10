@@ -52,6 +52,8 @@ const el = {
   settingsSave: document.getElementById('settings-save'),
   settingsCancel: document.getElementById('settings-cancel'),
   settingsData: document.getElementById('settings-data'),
+  settingsExport: document.getElementById('settings-export'),
+  llmPreset: document.getElementById('llm-preset'),
   llmBase: document.getElementById('llm-base'),
   llmModel: document.getElementById('llm-model'),
   llmKey: document.getElementById('llm-key'),
@@ -69,6 +71,19 @@ let selectedId = null;
 let currentDetail = null;
 let settingsState = null;
 let actionBusy = false;
+const watching = new Set();
+
+const STATUS_LABELS = {
+  recording: 'запись',
+  processing: 'в обработке',
+  transcribing: 'расшифровка',
+  done: 'готово',
+  failed: 'ошибка',
+};
+
+function statusLabel(status) {
+  return STATUS_LABELS[status] || status || '';
+}
 
 /** Ждёт загрузки списка моделей. Sidecar может подняться позже окна. */
 async function waitModels(timeoutMs = 25000) {
@@ -522,7 +537,7 @@ async function stop() {
 
   el.recBanner.hidden = true;
   window.mas.setRecordingState(false);
-  el.actionStatus.textContent = 'расшифровка…';
+  el.actionStatus.textContent = 'остановка…';
 
   const result = await window.mas.stop();
 
@@ -535,29 +550,81 @@ async function stop() {
     setInfo(name, `${data.seconds.toFixed(2)} с · ${(data.bytes / 1024).toFixed(0)} КБ`);
   }
 
+  let statusText = '';
   if (result.transcriptionError) {
     log(`Ошибка расшифровки: ${result.transcriptionError}`);
-    el.actionStatus.textContent = `Ошибка расшифровки: ${result.transcriptionError}`;
+    statusText = `Ошибка расшифровки: ${result.transcriptionError}`;
   } else if (result.transcription) {
     const transcription = result.transcription;
-    if (transcription.status === 'done') {
+    if (transcription.status === 'processing' || transcription.status === 'transcribing') {
+      log('Расшифровка и заметки выполняются в фоне');
+      statusText = 'Расшифровка и заметки выполняются в фоне';
+    } else if (transcription.status === 'done') {
       log(`Расшифровка готова: ${transcription.segments.length} сегментов`);
       if (transcription.note_error) log(`Заметки не собраны: ${transcription.note_error}`);
+      statusText = 'Расшифровка готова';
     } else {
       log(`Расшифровка: ${transcription.status} — ${transcription.error || ''}`);
+      statusText = `Расшифровка: ${statusLabel(transcription.status)}`;
     }
   }
 
   await loadRecordings();
-  if (result.recordingId) await openRecording(result.recordingId);
+  if (result.recordingId) {
+    await openRecording(result.recordingId);
+    if (result.transcription?.status === 'processing' || result.transcription?.status === 'transcribing') {
+      watchProcessing(result.recordingId);
+    }
+  }
+  el.actionStatus.textContent = statusText;
   el.start.disabled = false;
+}
+
+/** Ждёт завершения фоновой обработки и обновляет карточку встречи. */
+async function watchProcessing(id) {
+  if (watching.has(id)) return;
+  watching.add(id);
+  try {
+    for (let tick = 0; tick < 3600; tick += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const detail = await window.mas.getRecording(id);
+      if (detail.error) {
+        log(`Не удалось получить состояние встречи: ${detail.error}`);
+        return;
+      }
+      if (detail.status === 'done' || detail.status === 'failed') {
+        if (selectedId === id) {
+          renderDetail(detail);
+          el.actionStatus.textContent =
+            detail.status === 'done'
+              ? detail.note
+                ? 'Расшифровка и заметки готовы'
+                : 'Расшифровка готова, заметки не собраны'
+              : `Ошибка: ${detail.error || 'неизвестная'}`;
+        }
+        log(
+          detail.status === 'done'
+            ? `Фоновая обработка завершена: ${detail.segments.length} сегментов`
+            : `Фоновая обработка не удалась: ${detail.error || 'неизвестная ошибка'}`,
+        );
+        await loadRecordings(el.search.value.trim());
+        return;
+      }
+      if (tick % 5 === 0) await loadRecordings(el.search.value.trim());
+      if (tick % 15 === 0) {
+        log(`Обработка встречи: ${statusLabel(detail.status)}`);
+      }
+    }
+  } finally {
+    watching.delete(id);
+  }
 }
 
 // --- Встречи ---
 
 function recordingMeta(item) {
   const date = new Date(item.started_at * 1000).toLocaleString('ru-RU');
-  const status = item.status === 'done' ? '' : ` · ${item.status}`;
+  const status = item.status === 'done' ? '' : ` · ${statusLabel(item.status)}`;
   const note = item.has_note ? ' · есть заметки' : '';
   return `${date} · ${formatDuration(item.duration)} · ${item.model_id || 'модель не указана'}${status}${note}`;
 }
@@ -620,7 +687,7 @@ function renderDetail(detail) {
   const date = new Date(detail.started_at * 1000).toLocaleString('ru-RU');
   el.detailMeta.textContent =
     `${date} · ${formatDuration(detail.duration)} · ${detail.model_id || 'модель не указана'}` +
-    ` · ${detail.status}` +
+    ` · ${statusLabel(detail.status)}` +
     (detail.error ? ` · ${detail.error}` : '') +
     (detail.has_audio ? ' · аудио сохранено' : ' · аудио нет');
 
@@ -726,6 +793,25 @@ el.delete.addEventListener('click', async () => {
 
 // --- Настройки ---
 
+const LLM_PRESETS = {
+  mai: { base: 'https://api-ai.mai.ru/v1', model: 'deepseek-v4.1-flash' },
+  agentrouter: { base: 'https://agentrouter.org/v1', model: 'gpt-6.1-sol' },
+};
+
+function detectPreset(base) {
+  for (const [key, preset] of Object.entries(LLM_PRESETS)) {
+    if (preset.base === base) return key;
+  }
+  return '';
+}
+
+el.llmPreset.addEventListener('change', () => {
+  const preset = LLM_PRESETS[el.llmPreset.value];
+  if (!preset) return;
+  el.llmBase.value = preset.base;
+  el.llmModel.value = preset.model;
+});
+
 async function loadConfig() {
   const config = await window.mas.getConfig();
   settingsState = config;
@@ -736,6 +822,7 @@ el.settingsOpen.addEventListener('click', async () => {
   const config = await loadConfig();
   el.llmBase.value = config.settings.llmBaseUrl || '';
   el.llmModel.value = config.settings.llmModel || '';
+  el.llmPreset.value = detectPreset(el.llmBase.value);
   el.llmKey.value = '';
   el.llmKey.placeholder = config.hasKeys.llm ? 'ключ сохранён (оставьте пустым)' : 'ключ не задан';
   el.asrBase.value = config.settings.asrBaseUrl || '';
@@ -749,6 +836,7 @@ el.settingsOpen.addEventListener('click', async () => {
 
 el.settingsCancel.addEventListener('click', () => el.settings.close());
 el.settingsData.addEventListener('click', () => window.mas.openDataDir());
+el.settingsExport.addEventListener('click', () => window.mas.openExportDir());
 
 el.settingsSave.addEventListener('click', async () => {
   const patch = {

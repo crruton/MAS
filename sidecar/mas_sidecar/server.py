@@ -34,7 +34,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import PROTOCOL_VERSION, __version__
-from .export import safe_filename, to_markdown
+from .export import safe_filename, to_markdown, write_export
 from .models import DEFAULT_MODEL_ID, ModelSpec, get_model, list_models
 from .notes import LLMConfig, NoteError, generate_note
 from .providers import AsrError, create_provider
@@ -111,6 +111,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     # Буферы каналов: recording_id -> channel -> список массивов float32.
     app.state.buffers = {}
     app.state.lock = threading.Lock()
+    # Модель faster-whisper нельзя безопасно использовать из двух потоков.
+    app.state.transcribe_lock = threading.Lock()
 
     def _transcribe(
         recording: Recording,
@@ -138,8 +140,24 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             results.append(provider.transcribe(data, sample_rate, name))
         merged = merge_channels(results)
         store.replace_segments(recording.id, merged)
-        store.set_status(recording.id, "done")
         return merged
+
+    def _export(recording: Recording) -> str | None:
+        """Пишет Markdown в папку автоэкспорта. Ошибка не ломает запись."""
+        export_dir = os.environ.get("MAS_EXPORT_DIR")
+        if not export_dir:
+            return None
+        try:
+            path = write_export(
+                recording,
+                store.get_segments(recording.id),
+                store.get_note(recording.id),
+                export_dir,
+            )
+        except OSError as error:
+            print(f"MAS export error: {error}", flush=True)
+            return None
+        return str(path)
 
     def _auto_note(recording: Recording, segments: list[dict]) -> tuple[str | None, str | None]:
         """Пробует собрать заметки. Ошибка не ломает расшифровку."""
@@ -152,6 +170,30 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             return None, str(error)
         store.save_note(recording.id, markdown)
         return markdown, None
+
+    def _process_recording(recording_id: str, model_id: str, channels: dict[str, np.ndarray]) -> None:
+        """Фоновое задание: расшифровка, заметки и автоэкспорт.
+
+        Запись уже сохранена в базе и в WAV. Поэтому сбой задания не теряет
+        аудио: статус становится ``failed``, файл остаётся на диске.
+        """
+        recording = store.get_recording(recording_id)
+        if recording is None:
+            return
+        try:
+            with app.state.transcribe_lock:
+                merged = _transcribe(recording, model_id, channels)
+        except (AsrError, KeyError) as error:
+            store.set_status(recording_id, "failed", str(error))
+            return
+        except Exception as error:  # noqa: BLE001 — поток не должен умирать молча
+            store.set_status(recording_id, "failed", f"Внутренняя ошибка: {error}")
+            return
+
+        segments = _segments_as_dicts(merged)
+        _auto_note(recording, segments)
+        _export(recording)
+        store.set_status(recording_id, "done")
 
     @app.get("/health")
     def health() -> dict:
@@ -251,31 +293,24 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             if data.size:
                 store.save_audio(recording_id, name, data, SAMPLE_RATE)
 
-        try:
-            merged = _transcribe(recording, recording.model_id, channels)
-        except (AsrError, KeyError) as error:
-            # Аудио уже сохранено, поэтому запись не теряется.
-            store.set_status(recording_id, "failed", str(error))
-            return {
-                "id": recording_id,
-                "status": "failed",
-                "duration": duration,
-                "error": str(error),
-                "segments": [],
-                "note": None,
-                "note_error": None,
-            }
-
-        segments = _segments_as_dicts(merged)
-        note, note_error = _auto_note(recording, segments)
+        # Расшифровка и заметки идут в фоне. Остановка возвращает управление
+        # сразу, чтобы можно было начать следующую запись.
+        store.set_status(recording_id, "processing")
+        worker = threading.Thread(
+            target=_process_recording,
+            args=(recording_id, recording.model_id, channels),
+            name=f"mas-process-{recording_id}",
+            daemon=True,
+        )
+        worker.start()
         return {
             "id": recording_id,
-            "status": "done",
+            "status": "processing",
             "duration": duration,
             "error": None,
-            "segments": segments,
-            "note": note,
-            "note_error": note_error,
+            "segments": [],
+            "note": None,
+            "note_error": None,
         }
 
     @app.get("/recordings")
@@ -343,6 +378,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         except NoteError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
         store.save_note(recording_id, markdown)
+        _export(recording)
         return {"id": recording_id, "note": markdown, "model": config.model}
 
     @app.post("/recordings/{recording_id}/retranscribe")
@@ -370,11 +406,14 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             )
 
         try:
-            merged = _transcribe(recording, model_id, channels, audio_rate)
+            with app.state.transcribe_lock:
+                merged = _transcribe(recording, model_id, channels, audio_rate)
         except (AsrError, KeyError) as error:
             store.set_status(recording_id, "failed", str(error))
             raise HTTPException(status_code=502, detail=str(error)) from error
 
+        store.set_status(recording_id, "done")
+        _export(recording)
         return {
             "id": recording_id,
             "status": "done",

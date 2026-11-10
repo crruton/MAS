@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -259,6 +261,16 @@ def test_note_endpoint_saves_markdown(client, monkeypatch):
     assert client.get(f"/recordings/{created['id']}").json()["note"].startswith("## Итоги")
 
 
+def _wait_done(client, recording_id, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        body = client.get(f"/recordings/{recording_id}").json()
+        if body.get("status") in {"done", "failed"}:
+            return body
+        time.sleep(0.05)
+    raise AssertionError(f"Запись {recording_id} не завершилась за {timeout} с")
+
+
 def test_stop_saves_audio_and_auto_note(client, monkeypatch):
     from mas_sidecar import server as server_module
 
@@ -269,10 +281,59 @@ def test_stop_saves_audio_and_auto_note(client, monkeypatch):
     created = client.post("/recordings", json={"model_id": "small", "title": "Авто"}).json()
     silence = np.zeros(4800, dtype=np.int16).tobytes()
     client.post(f"/recordings/{created['id']}/chunk?channel=mic", content=silence)
-    body = client.post(f"/recordings/{created['id']}/stop").json()
+    response = client.post(f"/recordings/{created['id']}/stop")
+    assert response.status_code == 200
+    assert response.json()["status"] in {"processing", "transcribing", "done"}
+
+    body = _wait_done(client, created["id"])
     assert body["status"] == "done"
     assert body["note"].startswith("## Кратко")
-    assert client.get(f"/recordings/{created['id']}").json()["has_audio"] is True
+    assert body["has_audio"] is True
+
+
+def test_stop_does_not_wait_for_transcription(client, monkeypatch):
+    from mas_sidecar import server as server_module
+
+    class SlowProvider:
+        def transcribe(self, samples, sample_rate, channel):
+            time.sleep(1.0)
+            return _fake_provider().transcribe(samples, sample_rate, channel)
+
+    monkeypatch.setenv("MAS_LLM_API_KEY", "key")
+    monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: SlowProvider())
+    monkeypatch.setattr(server_module, "generate_note", lambda *a, **k: "## Итог")
+
+    created = client.post("/recordings", json={"model_id": "small", "title": "Фон"}).json()
+    client.post(f"/recordings/{created['id']}/chunk?channel=mic", content=b"\x00\x00" * 100)
+    started = time.monotonic()
+    response = client.post(f"/recordings/{created['id']}/stop")
+    elapsed = time.monotonic() - started
+    assert response.status_code == 200
+    assert elapsed < 0.9
+    assert response.json()["status"] in {"processing", "transcribing"}
+    assert _wait_done(client, created["id"])["status"] == "done"
+
+
+def test_background_export_writes_daily_markdown(client, monkeypatch, tmp_path):
+    from mas_sidecar import server as server_module
+
+    export_dir = tmp_path / "desktop" / "MAS"
+    monkeypatch.setenv("MAS_EXPORT_DIR", str(export_dir))
+    monkeypatch.setenv("MAS_LLM_API_KEY", "key")
+    monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: _fake_provider())
+    monkeypatch.setattr(server_module, "generate_note", lambda *a, **k: "## Итоги\n\nГотово.")
+
+    created = client.post("/recordings", json={"model_id": "small", "title": "Экспорт дня"}).json()
+    client.post(f"/recordings/{created['id']}/chunk?channel=mic", content=b"\x00\x00" * 100)
+    client.post(f"/recordings/{created['id']}/stop")
+    assert _wait_done(client, created["id"])["status"] == "done"
+
+    files = list(export_dir.rglob("*.md"))
+    assert len(files) == 1
+    assert len(files[0].parent.name) == 10
+    text = files[0].read_text(encoding="utf-8")
+    assert "## Итоги" in text
+    assert "тестовая речь" in text
 
 
 def test_retranscribe_uses_saved_audio(client, monkeypatch):

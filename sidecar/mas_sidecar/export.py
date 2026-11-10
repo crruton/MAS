@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -73,3 +75,31 @@ def to_markdown(recording: Any, segments: list[Any], note: str | None = None) ->
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+def write_export(
+    recording: Any,
+    segments: list[Any],
+    note: str | None,
+    export_dir: str | Path,
+) -> Path:
+    """Сохраняет Markdown в ``export_dir/ГГГГ-ММ-ДД/ЧЧ-ММ-СС Название.md``.
+
+    Папка дня создаётся автоматически. Если имя уже занято, добавляется
+    короткий id записи, чтобы не перезаписать чужой файл.
+    """
+    started = getattr(recording, "started_at", None)
+    moment = datetime.fromtimestamp(started) if started else datetime.now()
+    day_dir = Path(export_dir) / moment.strftime("%Y-%m-%d")
+    day_dir.mkdir(parents=True, exist_ok=True)
+
+    title = getattr(recording, "title", "") or ""
+    recording_id = getattr(recording, "id", "") or ""
+    filename = f"{moment.strftime('%H-%M-%S')} {safe_filename(title, recording_id)}"
+    path = day_dir / filename
+    if path.exists():
+        stem = safe_filename(title, recording_id)[:-3]
+        path = day_dir / f"{moment.strftime('%H-%M-%S')} {stem}-{recording_id[:6]}.md"
+
+    path.write_text(to_markdown(recording, segments, note), encoding="utf-8")
+    return path

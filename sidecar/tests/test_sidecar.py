@@ -215,6 +215,14 @@ def test_chunk_and_stop_without_signal(client, monkeypatch):
     body = stopped.json()
     assert body["id"] == recording_id
     assert body["duration"] == pytest.approx(0.1, abs=0.01)
+    assert body["status"] in {"processing", "transcribing", "done"}
+
+    import time
+
+    deadline = time.monotonic() + 5.0
+    while body["status"] not in {"done", "failed"} and time.monotonic() < deadline:
+        time.sleep(0.05)
+        body = client.get(f"/recordings/{recording_id}").json()
     assert body["status"] == "done"
 
 

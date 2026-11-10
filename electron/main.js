@@ -7,6 +7,7 @@ const {
   Tray,
   Menu,
   nativeImage,
+  nativeTheme,
   globalShortcut,
   dialog,
   powerSaveBlocker,
@@ -35,6 +36,7 @@ const USER_DATA = app.getPath('userData');
 const SETTINGS_FILE = path.join(USER_DATA, 'settings.json');
 const DATA_DIR = isDev ? path.join(app.getAppPath(), 'data') : path.join(USER_DATA, 'data');
 const OUT_DIR = isDev ? path.join(app.getAppPath(), 'recordings') : path.join(USER_DATA, 'recordings');
+let EXPORT_DIR = null;
 const LOG_FILE = path.join(USER_DATA, 'mas.log');
 
 const DEFAULT_SETTINGS = {
@@ -111,6 +113,7 @@ function sidecarEnv() {
   if (settings.llmApiKey) env.MAS_LLM_API_KEY = settings.llmApiKey;
   if (settings.asrBaseUrl) env.MAS_ASR_BASE_URL = settings.asrBaseUrl;
   if (settings.asrApiKey) env.MAS_ASR_API_KEY = settings.asrApiKey;
+  if (EXPORT_DIR) env.MAS_EXPORT_DIR = EXPORT_DIR;
   return env;
 }
 
@@ -150,7 +153,7 @@ function makeCircleIcon(color) {
 }
 
 const ICONS = {
-  idle: makeCircleIcon([154, 163, 178]),
+  idle: makeCircleIcon([61, 220, 132]),
   recording: makeCircleIcon([255, 92, 92]),
 };
 
@@ -251,6 +254,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'MAS',
+    backgroundColor: '#080b09',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -301,9 +305,12 @@ if (!gotLock) {
   app.on('second-instance', () => showWindow());
 
   app.whenReady().then(async () => {
+    nativeTheme.themeSource = 'dark';
     readSettings();
     fs.mkdirSync(OUT_DIR, { recursive: true });
     fs.mkdirSync(DATA_DIR, { recursive: true });
+    EXPORT_DIR = path.join(app.getPath('desktop'), 'MAS');
+    fs.mkdirSync(EXPORT_DIR, { recursive: true });
 
     configureDisplayMedia();
     createTray();
@@ -478,6 +485,7 @@ ipcMain.handle('config:get', async () => {
     sidecar: sidecar ? sidecar.info() : null,
     runtime,
     dataDir: DATA_DIR,
+    exportDir: EXPORT_DIR,
   };
 });
 
@@ -496,6 +504,12 @@ ipcMain.handle('config:set', async (_event, patch) => {
 ipcMain.handle('app:openDataDir', async () => {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   return shell.openPath(DATA_DIR);
+});
+
+ipcMain.handle('app:openExportDir', async () => {
+  if (!EXPORT_DIR) return { error: 'Папка экспорта ещё не готова.' };
+  fs.mkdirSync(EXPORT_DIR, { recursive: true });
+  return shell.openPath(EXPORT_DIR);
 });
 
 ipcMain.handle('app:quit', () => {
@@ -597,7 +611,7 @@ ipcMain.handle('capture:stop', async () => {
     try {
       transcription = await requireSidecar().request(`/recordings/${currentRecordingId}/stop`, {
         method: 'POST',
-        timeout: 600000,
+        timeout: 60000,
       });
     } catch (error) {
       transcriptionError = error.message;

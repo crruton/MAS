@@ -103,6 +103,7 @@
           <div id="note" class="note"><p class="empty">Заметок нет.</p></div>
 
           <h2 class="section-title">Расшифровка</h2>
+          <p class="hint">Метки «Вы» и «Собеседник» — это каналы записи, а не диаризация. Чтобы различать голоса, включите захват системного звука.</p>
           <div id="transcript" class="transcript">
             <p class="empty">Расшифровка появится после остановки записи.</p>
           </div>
@@ -125,9 +126,16 @@
         <fieldset>
           <legend>Заметки (LLM)</legend>
           <p class="hint">
-            Любой OpenAI-совместимый сервер: OpenAI, OpenRouter, Ollama, LM Studio, vLLM.
-            Ключ хранится только на этом компьютере.
+            Любой OpenAI-совместимый сервер. Ключ хранится только на этом компьютере.
           </p>
+          <div class="row">
+            <label for="llm-preset">Провайдер</label>
+            <select id="llm-preset">
+              <option value="">свой адрес</option>
+              <option value="mai">MAI</option>
+              <option value="agentrouter">AgentRouter</option>
+            </select>
+          </div>
           <div class="row">
             <label for="llm-base">Адрес API</label>
             <input id="llm-base" type="text" class="grow" placeholder="https://api.openai.com/v1" />
@@ -159,9 +167,11 @@
         </fieldset>
 
         <p id="settings-status" class="hint"></p>
+        <p class="hint">Каждая готовая встреча сохраняется в папку MAS на рабочем столе, внутри — папка дня.</p>
 
         <div class="row end">
           <button type="button" id="settings-data">Папка данных</button>
+          <button type="button" id="settings-export">Папка экспорта</button>
           <button type="button" id="settings-cancel">Отмена</button>
           <button type="button" id="settings-save" class="primary">Сохранить и перезапустить sidecar</button>
         </div>

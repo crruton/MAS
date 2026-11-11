@@ -25,6 +25,7 @@ from __future__ import annotations
 import os
 import socket
 import threading
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -38,10 +39,17 @@ from .export import safe_filename, to_markdown, write_export
 from .models import DEFAULT_MODEL_ID, ModelSpec, get_model, list_models
 from .notes import LLMConfig, NoteError, generate_note
 from .providers import AsrError, create_provider
-from .store import Recording, Store
-from .types import AsrSegment, merge_channels
+from .store import AudioInfo, ChannelWriter, Recording, Store, iter_audio_blocks
+from .types import AsrResult, AsrSegment, merge_channels
 
 SAMPLE_RATE = 48000
+# Один блок расшифровки: 5 минут. В памяти живёт около 58 МБ звука.
+BLOCK_SECONDS = 300.0
+# Запас вперёд, чтобы модель видела конец фразы на границе блоков.
+BLOCK_OVERLAP_SECONDS = 2.0
+# Канал тише -55 dBFS и длиннее 5 с не отправляем в модель.
+SILENCE_DBFS = -55.0
+SILENCE_MIN_SECONDS = 5.0
 
 
 class CreateRecording(BaseModel):
@@ -108,17 +116,51 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="MAS sidecar", version=__version__)
     app.state.store = store
-    # Буферы каналов: recording_id -> channel -> список массивов float32.
-    app.state.buffers = {}
+    # Открытые писатели каналов: recording_id -> channel -> ChannelWriter.
+    # Звук сразу идёт на диск, в памяти остаются только счётчики.
+    app.state.writers = {}
     app.state.lock = threading.Lock()
     # Модель faster-whisper нельзя безопасно использовать из двух потоков.
     app.state.transcribe_lock = threading.Lock()
 
+    def _is_silent(info: AudioInfo) -> bool:
+        """Тихий канал не тратит время модели."""
+        return info.duration >= SILENCE_MIN_SECONDS and info.rms_dbfs <= SILENCE_DBFS
+
+    def _transcribe_channel(provider, channel: str, info: AudioInfo) -> AsrResult:
+        """Расшифровывает канал блоками, чтобы не держать звук в памяти."""
+        started = time.monotonic()
+        segments: list[AsrSegment] = []
+        language: str | None = None
+        for block in iter_audio_blocks(
+            info.path,
+            block_seconds=BLOCK_SECONDS,
+            overlap_seconds=BLOCK_OVERLAP_SECONDS,
+        ):
+            result = provider.transcribe(block.samples, info.sample_rate, channel)
+            if language is None and result.language:
+                language = result.language
+            for segment in result.segments:
+                start = block.offset + segment.start
+                # Блок отвечает только за свой отрезок. Запас вперёд
+                # принимает следующий блок, поэтому повторов нет.
+                if start < block.keep_from or start >= block.keep_to:
+                    continue
+                segment.start = start
+                segment.end = min(block.offset + segment.end, info.duration)
+                segments.append(segment)
+        return AsrResult(
+            channel=channel,
+            segments=segments,
+            language=language,
+            model_id=getattr(provider, "model_id", ""),
+            elapsed=time.monotonic() - started,
+        )
+
     def _transcribe(
         recording: Recording,
         model_id: str,
-        channels: dict[str, np.ndarray],
-        sample_rate: int = SAMPLE_RATE,
+        audio: dict[str, AudioInfo],
     ) -> list[AsrSegment]:
         """Расшифровывает каналы и сохраняет сегменты. Бросает AsrError."""
         spec = get_model(model_id)
@@ -127,6 +169,17 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             raise AsrError(reason or f"Модель {model_id} недоступна")
 
         store.set_status(recording.id, "transcribing")
+        # Тихий канал не отправляем в модель: это экономит время и память.
+        targets = [
+            (name, info)
+            for name, info in audio.items()
+            if info.samples > 0 and not _is_silent(info)
+        ]
+        if not targets:
+            store.replace_segments(recording.id, [])
+            return []
+
+        # Провайдер создаём только когда есть что расшифровывать.
         provider = create_provider(
             spec,
             api_key=os.environ.get(spec.key_env) if spec.key_env else None,
@@ -135,10 +188,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         )
         results = []
         try:
-            for name, data in channels.items():
-                if data.size == 0:
-                    continue
-                results.append(provider.transcribe(data, sample_rate, name))
+            for name, info in targets:
+                results.append(_transcribe_channel(provider, name, info))
         finally:
             # Освобождаем модель сразу после задания: память нужна Docker и WSL.
             release = getattr(provider, "release", None)
@@ -177,7 +228,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         store.save_note(recording.id, markdown)
         return markdown, None
 
-    def _process_recording(recording_id: str, model_id: str, channels: dict[str, np.ndarray]) -> None:
+    def _process_recording(recording_id: str, model_id: str, audio: dict[str, AudioInfo]) -> None:
         """Фоновое задание: расшифровка, заметки и автоэкспорт.
 
         Запись уже сохранена в базе и в WAV. Поэтому сбой задания не теряет
@@ -188,7 +239,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             return
         try:
             with app.state.transcribe_lock:
-                merged = _transcribe(recording, model_id, channels)
+                merged = _transcribe(recording, model_id, audio)
         except (AsrError, KeyError) as error:
             store.set_status(recording_id, "failed", str(error))
             return
@@ -251,7 +302,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
         recording = store.create_recording(payload.title, payload.model_id)
         with app.state.lock:
-            app.state.buffers[recording.id] = {"mic": [], "system": []}
+            app.state.writers[recording.id] = {}
         return {"id": recording.id, "started_at": recording.started_at, "model_id": recording.model_id}
 
     @app.post("/recordings/{recording_id}/chunk")
@@ -266,10 +317,16 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
         samples = np.frombuffer(body, dtype=np.int16).astype(np.float32) / 32768.0
         with app.state.lock:
-            buffers = app.state.buffers.get(recording_id)
-            if buffers is None:
+            writers = app.state.writers.get(recording_id)
+            if writers is None:
                 raise HTTPException(status_code=409, detail="Запись уже завершена")
-            buffers[channel].append(samples)
+            writer = writers.get(channel)
+            if writer is None:
+                # Писатель создаётся на первом кадре: пустые каналы не
+                # оставляют пустых WAV-файлов.
+                writer = store.open_audio_writer(recording_id, channel, SAMPLE_RATE)
+                writers[channel] = writer
+            writer.write(samples)
         return {"accepted": int(samples.size)}
 
     @app.post("/recordings/{recording_id}/stop")
@@ -279,32 +336,41 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Запись не найдена")
 
         with app.state.lock:
-            buffers = app.state.buffers.pop(recording_id, None)
-        if buffers is None:
+            writers = app.state.writers.pop(recording_id, None)
+        if writers is None:
             raise HTTPException(status_code=409, detail="Запись уже завершена")
 
-        channels: dict[str, np.ndarray] = {}
+        # Закрываем WAV: заголовок получает точный размер. В памяти остаются
+        # только сведения о каналах, а не звук.
+        audio: dict[str, AudioInfo] = {}
         for name in ("mic", "system"):
-            chunks = buffers.get(name) or []
-            channels[name] = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+            writer = writers.get(name)
+            if writer is None:
+                continue
+            info = writer.info()
+            writer.close()
+            audio[name] = info
 
-        duration = max((len(data) / SAMPLE_RATE for data in channels.values()), default=0.0)
+        duration = max((info.duration for info in audio.values()), default=0.0)
         store.set_duration(recording_id, duration)
         store.set_channels(
             recording_id,
-            {name: {"samples": int(len(data)), "seconds": len(data) / SAMPLE_RATE} for name, data in channels.items()},
+            {
+                name: {
+                    "samples": info.samples,
+                    "seconds": info.duration,
+                    "rms_dbfs": round(info.rms_dbfs, 1),
+                }
+                for name, info in audio.items()
+            },
         )
-        # Аудио сохраняем всегда: это источник для повторной расшифровки.
-        for name, data in channels.items():
-            if data.size:
-                store.save_audio(recording_id, name, data, SAMPLE_RATE)
 
         # Расшифровка и заметки идут в фоне. Остановка возвращает управление
         # сразу, чтобы можно было начать следующую запись.
         store.set_status(recording_id, "processing")
         worker = threading.Thread(
             target=_process_recording,
-            args=(recording_id, recording.model_id, channels),
+            args=(recording_id, recording.model_id, audio),
             name=f"mas-process-{recording_id}",
             daemon=True,
         )
@@ -399,13 +465,14 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         except KeyError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
-        channels: dict[str, np.ndarray] = {}
-        audio_rate = SAMPLE_RATE
+        # Читаем только сведения о файлах. Звук загружается блоками в
+        # background-задании, поэтому часовая запись не занимает память.
+        audio: dict[str, AudioInfo] = {}
         for name in ("mic", "system"):
-            loaded = store.load_audio(recording_id, name)
-            if loaded is not None:
-                channels[name], audio_rate = loaded
-        if not channels:
+            info = store.audio_info(recording_id, name)
+            if info is not None:
+                audio[name] = info
+        if not audio:
             raise HTTPException(
                 status_code=409,
                 detail="Аудио не найдено. Повторная расшифровка невозможна.",
@@ -413,7 +480,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
         try:
             with app.state.transcribe_lock:
-                merged = _transcribe(recording, model_id, channels, audio_rate)
+                merged = _transcribe(recording, model_id, audio)
         except (AsrError, KeyError) as error:
             store.set_status(recording_id, "failed", str(error))
             raise HTTPException(status_code=502, detail=str(error)) from error
@@ -446,7 +513,9 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if store.get_recording(recording_id) is None:
             raise HTTPException(status_code=404, detail="Запись не найдена")
         with app.state.lock:
-            app.state.buffers.pop(recording_id, None)
+            writers = app.state.writers.pop(recording_id, None)
+        for writer in (writers or {}).values():
+            writer.discard()
         store.delete_recording(recording_id)
         return {"deleted": recording_id}
 

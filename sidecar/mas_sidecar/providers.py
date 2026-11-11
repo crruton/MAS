@@ -28,12 +28,31 @@ from .models import ModelSpec
 from .types import AsrResult, AsrSegment, Channel, Word
 
 
+def total_ram_gb() -> float | None:
+    """Физическая память в гигабайтах. None, если определить нельзя."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            value = ctypes.c_ulonglong(0)
+            # Функция возвращает размер в килобайтах.
+            ok = ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(value))
+            if not ok:
+                return None
+            return value.value / (1024 * 1024)
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        return pages * page_size / (1024 ** 3)
+    except Exception:  # noqa: BLE001 — ограничение не критично для работы
+        return None
+
+
 def cpu_threads() -> int:
     """Число потоков CPU для локальных моделей.
 
-    По умолчанию не больше четырёх. Переменная ``MAS_ASR_THREADS`` задаёт
-    другое значение. Меньшее число потоков оставляет ресурсы другим
-    приложениям.
+    На машине с 8 ГБ и меньше — два потока: четыре забирают время у Docker и
+    WSL. На большей памяти — до четырёх. Переменная ``MAS_ASR_THREADS``
+    задаёт точное значение.
     """
     raw = os.environ.get("MAS_ASR_THREADS")
     if raw:
@@ -41,7 +60,12 @@ def cpu_threads() -> int:
             return max(1, min(32, int(raw)))
         except ValueError:
             pass
-    return max(1, min(4, os.cpu_count() or 1))
+    cpus = os.cpu_count() or 1
+    limit = 4
+    ram = total_ram_gb()
+    if ram is not None and ram <= 8.0:
+        limit = 2
+    return max(1, min(limit, cpus))
 
 
 def whisper_device() -> str:

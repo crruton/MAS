@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 import numpy as np
@@ -187,6 +188,152 @@ def test_store_saves_and_loads_audio(tmp_path):
     store.delete_recording(recording.id)
     assert store.list_audio_channels(recording.id) == []
     store.close()
+
+
+def test_channel_writer_streams_to_disk(tmp_path):
+    """Писатель канала не держит звук в памяти и считает уровень сигнала."""
+    from mas_sidecar.store import ChannelWriter, scan_audio
+
+    path = tmp_path / "channel.wav"
+    writer = ChannelWriter(path, 10)
+    writer.write(np.full(10, 0.5, dtype=np.float32))
+    assert writer.samples == 10
+    assert writer.duration == pytest.approx(1.0)
+    assert writer.rms_dbfs == pytest.approx(20 * math.log10(0.5), abs=0.2)
+
+    writer.write(np.zeros(10, dtype=np.float32))
+    writer.close()
+
+    info = scan_audio(path)
+    assert info.samples == 20
+    assert info.sample_rate == 10
+    assert info.duration == pytest.approx(2.0)
+    assert info.rms_dbfs == pytest.approx(20 * math.log10(0.5 / math.sqrt(2)), abs=0.2)
+
+
+def test_iter_audio_blocks_reads_with_overlap(tmp_path):
+    """Блоки читаются по одному и не повторяют уже принятый отрезок."""
+    from mas_sidecar.store import iter_audio_blocks
+
+    store = Store(tmp_path / "mas.db", tmp_path / "audio")
+    recording = store.create_recording("Блоки", "small")
+    store.save_audio(recording.id, "mic", np.zeros(100, dtype=np.float32), 10)
+    path = store.audio_path(recording.id, "mic")
+
+    blocks = list(iter_audio_blocks(path, block_seconds=5, overlap_seconds=2))
+
+    assert [block.samples.size for block in blocks] == [70, 50]
+    assert [(block.keep_from, block.keep_to) for block in blocks] == [(0.0, 5.0), (5.0, 10.0)]
+    store.close()
+
+
+def test_chunks_are_written_before_stop(client, monkeypatch):
+    """Кадры попадают в WAV сразу, а не копятся в памяти."""
+    from mas_sidecar import server as server_module
+
+    monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: _fake_provider())
+
+    created = client.post("/recordings", json={"model_id": "small", "title": "Поток"}).json()
+    recording_id = created["id"]
+    client.post(
+        f"/recordings/{recording_id}/chunk?channel=mic",
+        content=np.zeros(4800, dtype=np.int16).tobytes(),
+    )
+
+    store = client.app.state.store
+    assert store.audio_path(recording_id, "mic").exists()
+    assert client.app.state.writers[recording_id]["mic"].samples == 4800
+
+    client.post(f"/recordings/{recording_id}/stop")
+    assert recording_id not in client.app.state.writers
+    assert _wait_done(client, recording_id)["status"] == "done"
+
+
+def test_silent_channel_is_not_sent_to_model(client, monkeypatch):
+    """Тихий канал не тратит время модели, но его WAV остаётся."""
+    from mas_sidecar import server as server_module
+
+    calls: list[str] = []
+
+    class FakeProvider:
+        def transcribe(self, samples, sample_rate, channel):
+            calls.append(channel)
+            segment = AsrSegment(text="речь", start=0.0, end=1.0, channel=channel)
+            return AsrResult(channel=channel, segments=[segment], model_id="fake")
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: FakeProvider())
+
+    created = client.post("/recordings", json={"model_id": "small", "title": "Тишина"}).json()
+    recording_id = created["id"]
+    total = 48000 * 6
+    speech = (np.sin(np.arange(total) / 48000 * 2 * np.pi * 220) * 8000).astype(np.int16)
+    client.post(
+        f"/recordings/{recording_id}/chunk?channel=system",
+        content=np.zeros(total, dtype=np.int16).tobytes(),
+    )
+    client.post(f"/recordings/{recording_id}/chunk?channel=mic", content=speech.tobytes())
+
+    client.post(f"/recordings/{recording_id}/stop")
+    body = _wait_done(client, recording_id)
+
+    assert body["status"] == "done"
+    assert calls == ["mic"]
+    assert body["has_audio"] is True
+
+
+def test_silent_meeting_does_not_load_provider(client, monkeypatch):
+    """Если оба канала тихие, модель не загружается."""
+    from mas_sidecar import server as server_module
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("провайдер не нужен для тихой встречи")
+
+    monkeypatch.setattr(server_module, "create_provider", unexpected)
+
+    created = client.post("/recordings", json={"model_id": "small", "title": "Тишина"}).json()
+    recording_id = created["id"]
+    silence = np.zeros(48000 * 6, dtype=np.int16).tobytes()
+    client.post(f"/recordings/{recording_id}/chunk?channel=mic", content=silence)
+    client.post(f"/recordings/{recording_id}/chunk?channel=system", content=silence)
+
+    client.post(f"/recordings/{recording_id}/stop")
+    body = _wait_done(client, recording_id)
+
+    assert body["status"] == "done"
+    assert body["segments"] == []
+
+
+def test_transcription_splits_audio_into_blocks(client, monkeypatch):
+    """Длинный канал идёт блоками, тайминги сдвигаются на начало блока."""
+    from mas_sidecar import server as server_module
+
+    monkeypatch.setattr(server_module, "BLOCK_SECONDS", 0.4)
+    monkeypatch.setattr(server_module, "BLOCK_OVERLAP_SECONDS", 0.1)
+
+    class FakeProvider:
+        def transcribe(self, samples, sample_rate, channel):
+            segment = AsrSegment(text="блок", start=0.0, end=0.2, channel=channel)
+            return AsrResult(channel=channel, segments=[segment], model_id="fake")
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: FakeProvider())
+
+    created = client.post("/recordings", json={"model_id": "small", "title": "Блоки"}).json()
+    recording_id = created["id"]
+    total = 48000
+    speech = (np.sin(np.arange(total) / 48000 * 2 * np.pi * 220) * 8000).astype(np.int16)
+    client.post(f"/recordings/{recording_id}/chunk?channel=mic", content=speech.tobytes())
+
+    client.post(f"/recordings/{recording_id}/stop")
+    body = _wait_done(client, recording_id)
+
+    assert body["status"] == "done"
+    assert [round(item["start"], 2) for item in body["segments"]] == [0.0, 0.4, 0.8]
 
 
 def test_store_replace_segments_updates_search(tmp_path):

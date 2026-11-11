@@ -75,6 +75,23 @@ def test_cpu_threads_is_capped(monkeypatch):
     assert 1 <= providers.cpu_threads() <= 4
 
 
+def test_cpu_threads_follow_memory(monkeypatch):
+    """На 8 ГБ и меньше локальные модели получают два потока."""
+    from mas_sidecar import providers
+
+    monkeypatch.delenv("MAS_ASR_THREADS", raising=False)
+    large = max(1, min(4, providers.os.cpu_count() or 1))
+
+    monkeypatch.setattr(providers, "total_ram_gb", lambda: 8.0)
+    assert providers.cpu_threads() == 2
+
+    monkeypatch.setattr(providers, "total_ram_gb", lambda: 16.0)
+    assert providers.cpu_threads() == large
+
+    monkeypatch.setattr(providers, "total_ram_gb", lambda: None)
+    assert providers.cpu_threads() == large
+
+
 def test_whisper_defaults_are_cpu_int8(monkeypatch):
     """Whisper по умолчанию работает на CPU в int8."""
     from mas_sidecar import providers

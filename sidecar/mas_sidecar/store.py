@@ -14,10 +14,12 @@ recordings, segments, notes. Поиск — FTS5 по тексту сегмен�
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import time
 import uuid
 import wave
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -96,6 +98,165 @@ class Recording:
     error: str | None
     channels: dict
     title_edited: int = 0
+
+
+@dataclass(frozen=True)
+class AudioInfo:
+    """Сведения о WAV-канале без загрузки звука в память."""
+
+    path: Path
+    sample_rate: int
+    samples: int
+    # Средний уровень сигнала. -120 значит цифровую тишину.
+    rms_dbfs: float = -120.0
+
+    @property
+    def duration(self) -> float:
+        if self.sample_rate <= 0:
+            return 0.0
+        return self.samples / self.sample_rate
+
+
+@dataclass(frozen=True)
+class AudioBlock:
+    """Один блок звука для расшифровки.
+
+    ``keep_from`` и ``keep_to`` ограничивают время, за которое блок отвечает.
+    Блок читается с запасом вперёд, чтобы модель видела конец фразы.
+    """
+
+    samples: np.ndarray
+    sample_rate: int
+    offset: float
+    keep_from: float
+    keep_to: float
+
+
+def _rms_to_dbfs(value: float) -> float:
+    """Переводит среднеквадратичную амплитуду в dBFS."""
+    if value <= 0:
+        return -120.0
+    return max(-120.0, 20.0 * math.log10(value))
+
+
+class ChannelWriter:
+    """Пишет PCM-кадры канала сразу в WAV.
+
+    Держать всю встречу в памяти нельзя: час записи стоит около 345 МБ на
+    канал. Писатель хранит только счётчики, поэтому память не растёт.
+    """
+
+    def __init__(self, path: Path, sample_rate: int) -> None:
+        self.path = path
+        self.sample_rate = sample_rate
+        self._wav = wave.open(str(path), "wb")
+        self._wav.setnchannels(1)
+        self._wav.setsampwidth(2)
+        self._wav.setframerate(sample_rate)
+        self._closed = False
+        self._samples = 0
+        self._sum_squares = 0.0
+
+    def write(self, samples: np.ndarray) -> int:
+        """Дописывает float32 в диапазоне [-1, 1]. Возвращает число отсчётов."""
+        if samples.size == 0:
+            return 0
+        clipped = np.clip(samples, -1.0, 1.0)
+        pcm = (clipped * 32767).astype(np.int16)
+        self._wav.writeframes(pcm.tobytes())
+        # Сумму считаем в float64: за час float32 накапливает заметную ошибку.
+        values = samples.astype(np.float64)
+        self._sum_squares += float(np.dot(values, values))
+        self._samples += int(samples.size)
+        return int(samples.size)
+
+    @property
+    def samples(self) -> int:
+        return self._samples
+
+    @property
+    def duration(self) -> float:
+        if self.sample_rate <= 0:
+            return 0.0
+        return self._samples / self.sample_rate
+
+    @property
+    def rms_dbfs(self) -> float:
+        if self._samples == 0:
+            return -120.0
+        return _rms_to_dbfs(math.sqrt(self._sum_squares / self._samples))
+
+    def info(self) -> AudioInfo:
+        return AudioInfo(self.path, self.sample_rate, self._samples, self.rms_dbfs)
+
+    def close(self) -> None:
+        """Закрывает файл и записывает размер в заголовок WAV."""
+        if not self._closed:
+            self._wav.close()
+            self._closed = True
+
+    def discard(self) -> None:
+        """Закрывает и удаляет файл: запись отменена."""
+        self.close()
+        self.path.unlink(missing_ok=True)
+
+
+def scan_audio(path: Path) -> AudioInfo:
+    """Читает WAV блоками и считает длительность и уровень сигнала."""
+    with wave.open(str(path), "rb") as wav:
+        rate = wav.getframerate()
+        channels = wav.getnchannels()
+        total = wav.getnframes()
+        sum_squares = 0.0
+        counted = 0
+        while True:
+            frames = wav.readframes(max(1, rate * 60))
+            if not frames:
+                break
+            values = np.frombuffer(frames, dtype=np.int16).astype(np.float64) / 32768.0
+            if channels > 1:
+                values = values.reshape(-1, channels).mean(axis=1)
+            sum_squares += float(np.dot(values, values))
+            counted += int(values.size)
+    rms = math.sqrt(sum_squares / counted) if counted else 0.0
+    return AudioInfo(path, rate, total, _rms_to_dbfs(rms))
+
+
+def iter_audio_blocks(
+    path: Path,
+    block_seconds: float = 300.0,
+    overlap_seconds: float = 2.0,
+) -> Iterator[AudioBlock]:
+    """Читает WAV блоками. В памяти живёт один блок.
+
+    Блок отвечает за отрезок ``[keep_from, keep_to)``. До конца отрезка
+    читается ещё ``overlap_seconds`` звука: модель видит конец фразы, а
+    следующий блок не повторяет уже принятые сегменты.
+    """
+    with wave.open(str(path), "rb") as wav:
+        rate = wav.getframerate()
+        channels = wav.getnchannels()
+        total = wav.getnframes()
+        step = max(1, int(block_seconds * rate))
+        extra = max(0, int(overlap_seconds * rate))
+        position = 0
+        while position < total:
+            wav.setpos(position)
+            frames = wav.readframes(min(step + extra, total - position))
+            if not frames:
+                break
+            values = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+            if channels > 1:
+                values = values.reshape(-1, channels).mean(axis=1)
+            offset = position / rate
+            yield AudioBlock(
+                samples=values,
+                sample_rate=rate,
+                offset=offset,
+                keep_from=offset,
+                keep_to=min((position + step) / rate, total / rate),
+            )
+            position += step
 
 
 class Store:
@@ -216,6 +377,17 @@ class Store:
 
     def audio_path(self, recording_id: str, channel: str) -> Path:
         return self.audio_dir / f"{recording_id}-{channel}.wav"
+
+    def open_audio_writer(self, recording_id: str, channel: str, sample_rate: int) -> ChannelWriter:
+        """Открывает потоковый писатель канала. Кадры сразу идут на диск."""
+        return ChannelWriter(self.audio_path(recording_id, channel), sample_rate)
+
+    def audio_info(self, recording_id: str, channel: str) -> AudioInfo | None:
+        """Длительность и уровень сигнала канала без загрузки всего WAV."""
+        target = self.audio_path(recording_id, channel)
+        if not target.exists():
+            return None
+        return scan_audio(target)
 
     def save_audio(
         self,

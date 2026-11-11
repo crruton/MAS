@@ -159,7 +159,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 
 | Что | Команда | Результат |
 |---|---|---|
-| Тесты sidecar | `python -m pytest sidecar/tests -q` | 54 passed |
+| Тесты sidecar | `python -m pytest sidecar/tests -q` | 61 passed |
 | Синтаксис JS | `node --check ...` | OK |
 | Сборка sidecar | `python -m PyInstaller --noconfirm --clean mas-sidecar.spec` | exe создан |
 | Health packaged exe | запуск exe и `GET /health` | `protocol=2`, version `0.2.0` |
@@ -167,6 +167,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 | Установщик | `npm run build:app` | `MAS-0.2.0-setup.exe`, 186 МБ |
 | Приложение | запуск после установки | sidecar отвечает, 14 моделей, MAI настроен |
 | Расшифровка GigaAM | запись 29,12 с через HTTP | 4 сегмента, заметки MAI, экспорт UTF-8 |
+| Потоковая запись | 3600 кадров по 1 с | рабочий набор 27 МБ, пик 97,6 МБ |
+| WSL и Docker | `docker info` после `.wslconfig` | 2,84 ГиБ, 2 CPU |
 
 ## Не проверено
 

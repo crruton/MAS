@@ -134,10 +134,16 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             api_model=os.environ.get("MAS_ASR_MODEL"),
         )
         results = []
-        for name, data in channels.items():
-            if data.size == 0:
-                continue
-            results.append(provider.transcribe(data, sample_rate, name))
+        try:
+            for name, data in channels.items():
+                if data.size == 0:
+                    continue
+                results.append(provider.transcribe(data, sample_rate, name))
+        finally:
+            # Освобождаем модель сразу после задания: память нужна Docker и WSL.
+            release = getattr(provider, "release", None)
+            if callable(release):
+                release()
         merged = merge_channels(results)
         store.replace_segments(recording.id, merged)
         return merged
@@ -470,9 +476,29 @@ def pick_port() -> int:
         return sock.getsockname()[1]
 
 
+def lower_process_priority() -> bool:
+    """Понижает приоритет процесса в Windows.
+
+    Расшифровка не должна вытеснять Docker и WSL. Приоритет ниже обычного
+    оставляет им время CPU. В других системах функция ничего не делает.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetCurrentProcess()
+        # BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+        return bool(kernel32.SetPriorityClass(handle, 0x00004000))
+    except Exception:  # noqa: BLE001 — приоритет не критичен для работы
+        return False
+
+
 def main() -> None:
     import uvicorn
 
+    lower_process_priority()
     port = int(os.environ.get("MAS_PORT", "0")) or pick_port()
     app = create_app()
     # Порт печатаем до старта, чтобы оболочка успела прочитать строку.

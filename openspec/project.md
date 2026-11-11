@@ -23,7 +23,7 @@ MAS — My automated speechkit. Второе чтение — My artificial inte
 |---|---|
 | Оболочка | Electron |
 | Sidecar | Python 3.12, FastAPI |
-| ASR | faster-whisper |
+| ASR | GigaAM-v3 (ONNX), faster-whisper |
 | LLM | OpenAI-совместимый API |
 | Хранилище | SQLite + FTS5 |
 

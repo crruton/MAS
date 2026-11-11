@@ -45,9 +45,29 @@ class ModelSpec:
     extra: dict = field(default_factory=dict)
 
 
-# --- Локальные модели: faster-whisper -------------------------------------
+# --- Локальные модели: GigaAM и faster-whisper -----------------------------
 
 LOCAL_MODELS: tuple[ModelSpec, ...] = (
+    ModelSpec(
+        id="gigaam-v3-e2e-ctc",
+        label="GigaAM-v3 CTC (локально)",
+        kind="local",
+        provider="gigaam-onnx",
+        description="Русская модель GigaAM-v3 в ONNX. Модель по умолчанию: быстрее RNNT и меньше памяти, чем у Whisper small.",
+        size_mb=215,
+        notes="Русский язык, пунктуация. Около 1 ГБ ОЗУ при работе. Не требует PyTorch.",
+        extra={"onnx_model": "gigaam-v3-e2e-ctc", "quantization": "int8"},
+    ),
+    ModelSpec(
+        id="gigaam-v3-e2e-rnnt",
+        label="GigaAM-v3 RNNT (локально)",
+        kind="local",
+        provider="gigaam-onnx",
+        description="Русская модель GigaAM-v3 в ONNX. Точнее CTC на сложной речи, но медленнее.",
+        size_mb=217,
+        notes="Русский язык, пунктуация. Около 1 ГБ ОЗУ при работе. Не требует PyTorch.",
+        extra={"onnx_model": "gigaam-v3-e2e-rnnt", "quantization": "int8"},
+    ),
     ModelSpec(
         id="tiny",
         label="Whisper tiny (локально)",
@@ -73,9 +93,9 @@ LOCAL_MODELS: tuple[ModelSpec, ...] = (
         label="Whisper small (локально)",
         kind="local",
         provider="faster-whisper",
-        description="Разумный баланс скорости и качества. Модель по умолчанию.",
+        description="Запасная модель. Разумный баланс скорости и качества, но требует больше памяти, чем GigaAM.",
         size_mb=484,
-        notes="Рекомендуется для CPU.",
+        notes="Рекомендуется для CPU. Может вытеснять Docker при нехватке ОЗУ.",
     ),
     ModelSpec(
         id="medium",
@@ -84,7 +104,7 @@ LOCAL_MODELS: tuple[ModelSpec, ...] = (
         provider="faster-whisper",
         description="Заметно точнее small, но медленнее.",
         size_mb=1530,
-        notes="На CPU может отставать от реального времени.",
+        notes="На CPU может отставать от реального времени. Требует много ОЗУ.",
     ),
     ModelSpec(
         id="large-v3",
@@ -94,7 +114,7 @@ LOCAL_MODELS: tuple[ModelSpec, ...] = (
         description="Лучшее качество среди локальных моделей.",
         size_mb=3090,
         needs_gpu=True,
-        notes="На CPU без GPU отстаёт от реального времени.",
+        notes="На CPU без GPU отстаёт от реального времени. Требует много ОЗУ.",
     ),
     ModelSpec(
         id="large-v3-turbo",
@@ -103,7 +123,7 @@ LOCAL_MODELS: tuple[ModelSpec, ...] = (
         provider="faster-whisper",
         description="Почти качество large-v3 при скорости в несколько раз выше.",
         size_mb=1620,
-        notes="Хороший выбор при наличии GPU.",
+        notes="Хороший выбор при наличии GPU. Требует много ОЗУ.",
     ),
 )
 
@@ -182,7 +202,7 @@ API_MODELS: tuple[ModelSpec, ...] = (
 
 ALL_MODELS: tuple[ModelSpec, ...] = LOCAL_MODELS + API_MODELS
 
-DEFAULT_MODEL_ID = "small"
+DEFAULT_MODEL_ID = "gigaam-v3-e2e-ctc"
 
 _BY_ID = {spec.id: spec for spec in ALL_MODELS}
 

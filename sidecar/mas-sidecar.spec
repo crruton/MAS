@@ -17,8 +17,10 @@ binaries = []
 hiddenimports = []
 
 # faster-whisper тянет CTranslate2, tokenizers, onnxruntime и huggingface_hub.
-# Часть зависимостей подключается динамически, поэтому собираем пакеты целиком.
+# onnx-asr подключает GigaAM-v3 и Silero VAD. Часть зависимостей подключается
+# динамически, поэтому собираем пакеты целиком.
 for package in (
+    "onnx_asr",
     "faster_whisper",
     "ctranslate2",
     "tokenizers",

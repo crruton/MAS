@@ -1,7 +1,8 @@
 # MAS sidecar — зависимости.
 #
 # Локальная расшифровка:
-#   faster-whisper  — ASR на CTranslate2, работает на CPU и GPU
+#   onnx-asr        — GigaAM-v3 в ONNX Runtime, без PyTorch
+#   faster-whisper  — запасной ASR на CTranslate2, работает на CPU и GPU
 #   numpy           — массивы сэмплов
 #
 # Сервер:
@@ -16,6 +17,7 @@ uvicorn==0.34.0
 httpx==0.28.1
 truststore==0.10.5
 numpy==2.2.1
+onnx-asr[cpu,hub]==0.12.0
 faster-whisper==1.2.1
 python-multipart==0.0.20
 

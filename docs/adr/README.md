@@ -25,3 +25,4 @@ ADR фиксируют решения, которые дорого менять:
 | [0007](0007-sborka-i-vypusk.md) | Сборка и выпуск: PyInstaller и electron-builder | accepted | 2026-11-09 |
 | [0008](0008-doverie-tls-dlya-llm.md) | Проверка TLS для LLM через системное хранилище | accepted | 2026-11-09 |
 | [0009](0009-fonovaya-obrabotka-i-eksport.md) | Фоновая обработка и автоэкспорт | accepted | 2026-11-10 |
+| [0010](0010-gigaam-i-limit-resursov.md) | GigaAM-v3 и ограничение ресурсов расшифровки | accepted | 2026-11-11 |

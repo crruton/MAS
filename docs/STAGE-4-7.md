@@ -40,9 +40,13 @@ MVP собран. Приложение записывает два канала,
 расшифровывает каналы, собирает заметки и пишет Markdown. Кнопка записи
 доступна сразу, поэтому встречи можно вести подряд.
 
-Модель faster-whisper защищена общим `transcribe_lock`: два задания не
-используют её одновременно. Если приложение закрыть, задание прерывается,
-но аудио остаётся.
+Модель защищена общим `transcribe_lock`: два задания не используют её
+одновременно. Если приложение закрыть, задание прерывается, но аудио
+остаётся. Sidecar выгружает модель после задания, чтобы не занимать память
+Docker и WSL.
+
+Локальная расшифровка по умолчанию — GigaAM-v3 CTC в ONNX. Whisper остаётся
+в списке моделей. Подробности — [ADR 0010](adr/0010-gigaam-i-limit-resursov.md).
 
 Настройки: адрес API, модель и ключ. Ключ хранится в
 `%APPDATA%\MAS\settings.json` и передаётся sidecar через окружение. В
@@ -155,21 +159,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 
 | Что | Команда | Результат |
 |---|---|---|
-| Тесты sidecar | `python -m pytest sidecar/tests -q` | 41 passed |
+| Тесты sidecar | `python -m pytest sidecar/tests -q` | 54 passed |
 | Синтаксис JS | `node --check ...` | OK |
 | Сборка sidecar | `python -m PyInstaller --noconfirm --clean mas-sidecar.spec` | exe создан |
 | Health packaged exe | запуск exe и `GET /health` | `protocol=2`, version `0.2.0` |
-| Модели packaged exe | `GET /models` | 6 локальных, 6 облачных |
-| Установщик | `npm run build:app` | `MAS-0.2.0-setup.exe`, 172 МБ |
-| Приложение | запуск `release/win-unpacked/MAS.exe` | окно и sidecar работают |
-| DOM через CDP | бейдж и список моделей | 12 моделей, протокол 2 |
+| Модели packaged exe | `GET /models` | 8 локальных, 6 облачных |
+| Установщик | `npm run build:app` | `MAS-0.2.0-setup.exe`, 186 МБ |
+| Приложение | запуск после установки | sidecar отвечает, 14 моделей, MAI настроен |
+| Расшифровка GigaAM | запись 29,12 с через HTTP | 4 сегмента, заметки MAI, экспорт UTF-8 |
 
 ## Не проверено
 
 - Установка на чистую Windows без Python и Node.js.
 - Микрофон и системный звук в собранной версии.
-- Настоящий ключ LLM.
+- Другие LLM-провайдеры, кроме MAI.
 - Длинная встреча и большой объём текста.
+- GigaAM на других процессорах.
 - SmartScreen и подпись кода.
 - Живой текст во время записи: не реализован.
 
@@ -177,5 +182,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 
 - [ADR 0006](adr/0006-zametki-cherez-llm.md)
 - [ADR 0007](adr/0007-sborka-i-vypusk.md)
+- [ADR 0010](adr/0010-gigaam-i-limit-resursov.md)
 - [Инструкция выпуска](RELEASE.md)
 - [Архитектура](ARCHITECTURE.md)

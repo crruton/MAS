@@ -45,6 +45,86 @@ def test_local_models_have_size():
             assert spec.size_mb, f"{spec.id}: нет size_mb"
 
 
+def test_default_model_is_gigaam():
+    """По умолчанию GigaAM: меньше памяти, чем у Whisper."""
+    spec = get_model(DEFAULT_MODEL_ID)
+    assert spec.provider == "gigaam-onnx"
+    assert spec.extra["onnx_model"] == "gigaam-v3-e2e-ctc"
+    assert spec.russian
+
+
+def test_create_provider_routes_by_provider():
+    """Локальная модель GigaAM идёт в ONNX-провайдер, Whisper — в свой."""
+    from mas_sidecar import providers
+
+    gigaam = providers.create_provider(get_model("gigaam-v3-e2e-rnnt"))
+    whisper = providers.create_provider(get_model("small"))
+    assert isinstance(gigaam, providers.GigaAMOnnxProvider)
+    assert isinstance(whisper, providers.FasterWhisperProvider)
+
+
+def test_cpu_threads_is_capped(monkeypatch):
+    """Число потоков ограничено, чтобы не вытеснять Docker и WSL."""
+    from mas_sidecar import providers
+
+    monkeypatch.setenv("MAS_ASR_THREADS", "2")
+    assert providers.cpu_threads() == 2
+    monkeypatch.setenv("MAS_ASR_THREADS", "999")
+    assert providers.cpu_threads() == 32
+    monkeypatch.setenv("MAS_ASR_THREADS", "не число")
+    assert 1 <= providers.cpu_threads() <= 4
+
+
+def test_whisper_defaults_are_cpu_int8(monkeypatch):
+    """Whisper по умолчанию работает на CPU в int8."""
+    from mas_sidecar import providers
+
+    monkeypatch.delenv("MAS_ASR_DEVICE", raising=False)
+    monkeypatch.delenv("MAS_ASR_COMPUTE_TYPE", raising=False)
+    provider = providers.FasterWhisperProvider(get_model("small"))
+    assert provider.device == "cpu"
+    assert provider.compute_type == "int8"
+
+
+def test_gigaam_maps_segments(monkeypatch):
+    """Провайдер GigaAM приводит сегменты ONNX к AsrSegment."""
+    from mas_sidecar import providers
+
+    provider = providers.GigaAMOnnxProvider(get_model("gigaam-v3-e2e-rnnt"), threads=1)
+    monkeypatch.setattr(provider, "_load", lambda: None)
+    monkeypatch.setattr(
+        provider,
+        "_recognize",
+        lambda samples, sample_rate: [
+            (0.0, 1.5, " Привет, встреча. ", 0.9),
+            (1.5, 2.0, "   ", None),
+        ],
+    )
+
+    result = provider.transcribe(np.zeros(1600, dtype=np.float32), 16000, "mic")
+
+    assert result.language == "ru"
+    assert result.model_id == "gigaam-v3-e2e-rnnt"
+    assert len(result.segments) == 1
+    segment = result.segments[0]
+    assert segment.text == "Привет, встреча."
+    assert (segment.start, segment.end) == (0.0, 1.5)
+    assert segment.channel == "mic"
+
+
+def test_gigaam_release_drops_cached_model():
+    """release убирает модель из кэша, чтобы освободить память."""
+    from mas_sidecar import providers
+
+    provider = providers.GigaAMOnnxProvider(get_model("gigaam-v3-e2e-rnnt"), threads=1)
+    key = (provider._onnx_name, provider.threads)
+    provider._cache[key] = (object(), None)
+
+    provider.release()
+
+    assert key not in provider._cache
+
+
 # --- Слияние каналов ---
 
 def test_merge_sorts_by_time():
@@ -224,6 +304,38 @@ def test_chunk_and_stop_without_signal(client, monkeypatch):
         time.sleep(0.05)
         body = client.get(f"/recordings/{recording_id}").json()
     assert body["status"] == "done"
+
+
+def test_transcription_releases_provider(client, monkeypatch):
+    """После расшифровки сервер освобождает модель, чтобы не занимать память."""
+    from mas_sidecar import server as server_module
+    from mas_sidecar.types import AsrResult
+
+    calls: list[str] = []
+
+    class FakeProvider:
+        def transcribe(self, samples, sample_rate, channel):
+            return AsrResult(channel=channel, segments=[], model_id="fake")
+
+        def release(self):
+            calls.append("release")
+
+    monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: FakeProvider())
+
+    created = client.post("/recordings", json={"title": "память", "model_id": "small"}).json()
+    recording_id = created["id"]
+    client.post(f"/recordings/{recording_id}/chunk?channel=mic", content=np.zeros(1600, dtype=np.int16).tobytes())
+    body = client.post(f"/recordings/{recording_id}/stop").json()
+
+    import time
+
+    deadline = time.monotonic() + 5.0
+    while body["status"] not in {"done", "failed"} and time.monotonic() < deadline:
+        time.sleep(0.05)
+        body = client.get(f"/recordings/{recording_id}").json()
+
+    assert body["status"] == "done"
+    assert calls == ["release"]
 
 
 def test_stop_twice_conflicts(client, monkeypatch):

@@ -88,8 +88,8 @@ PyInstaller собирает sidecar в режиме one-folder. electron-builde
 
 | Артефакт | Размер |
 |---|---|
-| `MAS-0.2.0-setup.exe` | 172 МБ |
-| sidecar в установке | 258 МБ |
+| `MAS-0.2.0-setup.exe` | 186 МБ |
+| sidecar в установке | 264 МБ |
 
 Осталось непроверенным: установка на чистую Windows, SmartScreen, подпись
 кода.

@@ -525,7 +525,7 @@ const writers = new Map();
 
 ipcMain.handle('capture:start', async (_event, config) => {
   sampleRate = config?.sampleRate || 48000;
-  const modelId = config?.modelId || 'small';
+  const modelId = config?.modelId || 'gigaam-v3-e2e-ctc';
   const title = config?.title || '';
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');

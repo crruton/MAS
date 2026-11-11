@@ -93,6 +93,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 | `OPENAI_API_KEY` | запасной ключ LLM |
 | `MAS_ASR_BASE_URL` | адрес своего ASR-сервера |
 | `MAS_ASR_API_KEY` | ключ своего ASR-сервера |
+| `MAS_ASR_THREADS` | предел потоков CPU для локальных моделей, по умолчанию 4 |
+| `MAS_ASR_DEVICE` | устройство Whisper, по умолчанию `cpu` |
+| `MAS_ASR_COMPUTE_TYPE` | вычисления Whisper, по умолчанию `int8` |
 | `MAS_DATA_DIR` | папка данных |
 
 ## Проверки
@@ -119,8 +122,11 @@ node --check renderer/renderer.js
 - Установка на чистую Windows не проверена.
 - Подпись кода не настроена.
 - Автообновления нет.
-- small на CPU медленнее реального времени в 1.9 раза. Для часовой встречи
-  нужен GPU или облачная модель.
+- GigaAM-v3 работает только с русским языком. Для других языков выберите
+  Whisper.
+- Замер на одном компьютере: GigaAM-v3 CTC распознаёт 29 с речи за 16,9 с,
+  Whisper small — за 99,3 с. Пик памяти 377 МБ против 661 МБ. Встреча длиной
+  больше часа не проверена.
 
 ## Правила проекта
 

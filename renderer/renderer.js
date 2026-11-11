@@ -67,6 +67,8 @@ let timerId = null;
 let autoStopId = null;
 const channels = {};
 let modelsById = new Map();
+// Модель по умолчанию приходит от sidecar. Значение ниже — запасное.
+let defaultModelId = 'gigaam-v3-e2e-ctc';
 let selectedId = null;
 let currentDetail = null;
 let settingsState = null;
@@ -183,7 +185,10 @@ function renderModels(payload) {
     el.model.appendChild(optgroup);
   }
 
-  if (payload.default) el.model.value = payload.default;
+  if (payload.default) {
+    el.model.value = payload.default;
+    defaultModelId = payload.default;
+  }
   updateModelHint();
 }
 
@@ -368,7 +373,7 @@ async function start() {
 
   const info = await window.mas.start({
     sampleRate: SAMPLE_RATE,
-    modelId: el.model.value || 'small',
+    modelId: el.model.value || defaultModelId,
     title: el.title.value || '',
   });
 

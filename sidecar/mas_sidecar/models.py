@@ -218,3 +218,40 @@ def get_model(model_id: str) -> ModelSpec:
 def list_models() -> list[ModelSpec]:
     """Все модели: сначала локальные, затем облачные."""
     return list(ALL_MODELS)
+
+
+def availability(spec: ModelSpec) -> tuple[bool, str | None]:
+    """Проверяет, можно ли использовать модель прямо сейчас.
+
+    Возвращает пару (доступна, причина отказа). Причина — текст для человека.
+    """
+    import os
+
+    if spec.kind == "local":
+        return True, None
+    if spec.provider == "custom":
+        # Свой сервер: ключ не обязателен, но адрес нужен.
+        if not os.environ.get("MAS_ASR_BASE_URL"):
+            return False, "не задан адрес: переменная MAS_ASR_BASE_URL"
+        return True, None
+    if spec.key_env and not os.environ.get(spec.key_env):
+        return False, f"нет ключа: задайте {spec.key_env}"
+    return True, None
+
+
+def model_to_dict(spec: ModelSpec, available: bool, reason: str | None) -> dict:
+    """Описание модели для JSON. Секретов не содержит."""
+    return {
+        "id": spec.id,
+        "label": spec.label,
+        "kind": spec.kind,
+        "provider": spec.provider,
+        "description": spec.description,
+        "size_mb": spec.size_mb,
+        "key_env": spec.key_env,
+        "russian": spec.russian,
+        "needs_gpu": spec.needs_gpu,
+        "notes": spec.notes,
+        "available": available,
+        "unavailable_reason": reason,
+    }

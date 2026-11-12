@@ -18,6 +18,17 @@ PORT=<n>, чтобы оболочка его прочитала.
   GET  /recordings/{id}/export.md    экспорт в Markdown
   DELETE /recordings/{id}            удалить
   GET  /search?q=                    поиск по расшифровкам
+
+Публичный API (нужен Bearer-токен, файл ``api-token`` в каталоге данных):
+  GET  /api/v1/health                состояние и возможности
+  GET  /api/v1/models                каталог моделей
+  GET  /v1/models                    каталог в формате OpenAI
+  POST /api/v1/transcribe            файл → текст, нативный формат
+  POST /v1/audio/transcriptions      файл → текст, формат OpenAI
+  WS   /ws/transcribe?token=         поток PCM16 16 кГц → частичные гипотезы
+
+AudioSocket (TCP, отдельный порт):
+  приём PCM от АТС на Asterisk; канал = один сокет, см. audiosocket.py
 """
 
 from __future__ import annotations
@@ -35,8 +46,16 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import PROTOCOL_VERSION, __version__
+from .api import ProviderPool, build_router, keepalive_seconds, load_or_create_token
+from .audiosocket import AudioSocketServer, env_enabled as audiosocket_enabled, env_port as audiosocket_port
 from .export import safe_filename, to_markdown, write_export
-from .models import DEFAULT_MODEL_ID, ModelSpec, get_model, list_models
+from .models import (
+    DEFAULT_MODEL_ID,
+    availability as _availability,
+    get_model,
+    list_models,
+    model_to_dict,
+)
 from .notes import LLMConfig, NoteError, generate_note
 from .providers import AsrError, create_provider
 from .store import AudioInfo, ChannelWriter, Recording, Store, iter_audio_blocks
@@ -65,37 +84,6 @@ class RetranscribeRequest(BaseModel):
     model_id: str | None = None
 
 
-def _model_to_dict(spec: ModelSpec, available: bool, reason: str | None) -> dict:
-    return {
-        "id": spec.id,
-        "label": spec.label,
-        "kind": spec.kind,
-        "provider": spec.provider,
-        "description": spec.description,
-        "size_mb": spec.size_mb,
-        "key_env": spec.key_env,
-        "russian": spec.russian,
-        "needs_gpu": spec.needs_gpu,
-        "notes": spec.notes,
-        "available": available,
-        "unavailable_reason": reason,
-    }
-
-
-def _availability(spec: ModelSpec) -> tuple[bool, str | None]:
-    """Проверяет, можно ли использовать модель прямо сейчас."""
-    if spec.kind == "local":
-        return True, None
-    if spec.provider == "custom":
-        # Свой сервер: ключ не обязателен, но адрес нужен.
-        if not os.environ.get("MAS_ASR_BASE_URL"):
-            return False, "не задан адрес: переменная MAS_ASR_BASE_URL"
-        return True, None
-    if spec.key_env and not os.environ.get(spec.key_env):
-        return False, f"нет ключа: задайте {spec.key_env}"
-    return True, None
-
-
 def _segments_as_dicts(segments: list[AsrSegment]) -> list[dict]:
     return [
         {
@@ -122,6 +110,13 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     app.state.lock = threading.Lock()
     # Модель faster-whisper нельзя безопасно использовать из двух потоков.
     app.state.transcribe_lock = threading.Lock()
+    # Публичный API: токен создаётся один раз и лежит в каталоге данных.
+    app.state.api_token = load_or_create_token(base)
+    app.state.pool = ProviderPool(keepalive_seconds())
+    # AudioSocket поднимает main(): в тестах TCP-сервер не нужен.
+    app.state.audiosocket = None
+
+    app.include_router(build_router())
 
     def _is_silent(info: AudioInfo) -> bool:
         """Тихий канал не тратит время модели."""
@@ -285,7 +280,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         items = []
         for spec in list_models():
             available, reason = _availability(spec)
-            items.append(_model_to_dict(spec, available, reason))
+            items.append(model_to_dict(spec, available, reason))
         return {
             "default": DEFAULT_MODEL_ID,
             "models": items,
@@ -538,8 +533,29 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     return app
 
 
-def pick_port() -> int:
-    """Свободный порт на loopback."""
+PREFERRED_API_PORT = 8765
+
+
+def pick_port(preferred: int | None = None) -> int:
+    """Порт API. По умолчанию 8765: внешнему клиенту нужен предсказуемый адрес.
+
+    Если порт занят, берётся следующий свободный из двадцати. Крайний случай —
+    любой свободный порт: приложение важнее фиксированного номера.
+    """
+    if preferred is None:
+        preferred = int(os.environ.get("MAS_PORT", "0") or 0)
+    if preferred <= 0:
+        preferred = int(os.environ.get("MAS_API_PORT", "0") or 0) or PREFERRED_API_PORT
+
+    for offset in range(0, 20):
+        candidate = preferred + offset
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(("127.0.0.1", candidate))
+                return candidate
+            except OSError:
+                continue
+
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
@@ -568,10 +584,32 @@ def main() -> None:
     import uvicorn
 
     lower_process_priority()
-    port = int(os.environ.get("MAS_PORT", "0")) or pick_port()
+    port = pick_port()
     app = create_app()
+
+    pool: ProviderPool = app.state.pool
+    pool.start_watchdog()
+
+    if audiosocket_enabled():
+        server = AudioSocketServer(
+            app.state.store,
+            pool,
+            model_id=os.environ.get("MAS_AUDIOSOCKET_MODEL", DEFAULT_MODEL_ID),
+            channel=os.environ.get("MAS_AUDIOSOCKET_CHANNEL", "system"),
+            host=os.environ.get("MAS_AUDIOSOCKET_HOST", "127.0.0.1"),
+            port=audiosocket_port(),
+        )
+        try:
+            bound = server.start()
+            app.state.audiosocket = server
+            print(f"AUDIOSOCKET={server.host}:{bound}", flush=True)
+        except OSError as error:
+            # Аудиосокет не критичен: HTTP API и запись с микрофона работают.
+            print(f"MAS AudioSocket: не запущен: {error}", flush=True)
+
     # Порт печатаем до старта, чтобы оболочка успела прочитать строку.
     print(f"PORT={port}", flush=True)
+    print(f"API=http://127.0.0.1:{port}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 

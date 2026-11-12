@@ -15,6 +15,8 @@ MAS — My automated speechkit. Второе чтение — My artificial inte
 - [Этапы 4–7](STAGE-4-7.md) — заметки, интерфейс, хранение, сборка.
 - [Сборка и выпуск](RELEASE.md) — установщик и проверка.
 - [Дорожная карта](ROADMAP.md) — этапы и оценки.
+- [Публичный API](API.md) — HTTP, WebSocket и AudioSocket.
+- [SIP-телефония](SIP-INTEGRATION.md) — Mango, Asterisk и AudioSocket.
 - [ADR — решения](adr/README.md) — реестр архитектурных решений.
 
 ## Правила

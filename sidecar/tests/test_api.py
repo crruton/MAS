@@ -1,0 +1,222 @@
+"""Тесты публичного API: токен, WAV, OpenAI-совместимость, WebSocket.
+
+Модель подменяется заглушкой: тесты проверяют контракт, а не качество
+распознавания.
+"""
+
+from __future__ import annotations
+
+import io
+import wave
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from mas_sidecar.models import DEFAULT_MODEL_ID, get_model
+from mas_sidecar.server import create_app
+from mas_sidecar.streaming import STREAM_RATE
+from mas_sidecar.types import AsrResult, AsrSegment
+
+
+class FakeProvider:
+    def __init__(self, text: str = "проверка связи") -> None:
+        self.text = text
+        self.calls = 0
+
+    def transcribe(self, samples: np.ndarray, sample_rate: int, channel):  # noqa: ANN001
+        self.calls += 1
+        duration = max(0.1, len(samples) / sample_rate)
+        return AsrResult(
+            channel=channel,
+            segments=[
+                AsrSegment(text=self.text, start=0.0, end=duration, channel=channel, language="ru")
+            ],
+            language="ru",
+            model_id=DEFAULT_MODEL_ID,
+        )
+
+    def release(self) -> None:
+        pass
+
+
+class FakePool:
+    def __init__(self, provider: FakeProvider) -> None:
+        self.provider = provider
+
+    def acquire(self, model_id: str):
+        return self.provider, get_model(model_id)
+
+    def touch(self) -> None:
+        pass
+
+
+def wav_bytes(seconds: float = 1.0, rate: int = STREAM_RATE) -> bytes:
+    t = np.arange(int(seconds * rate)) / rate
+    samples = (0.25 * np.sin(2 * np.pi * 220 * t) * 32767).astype("<i2")
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(samples.tobytes())
+    return buffer.getvalue()
+
+
+def custom_wav(frames: bytes, rate: int, channels: int, bits: int, tag: int) -> bytes:
+    """Собирает WAV вручную: wave не умеет float и 24 бита."""
+    block = channels * bits // 8
+    fmt = (
+        tag.to_bytes(2, "little")
+        + channels.to_bytes(2, "little")
+        + rate.to_bytes(4, "little")
+        + (rate * block).to_bytes(4, "little")
+        + block.to_bytes(2, "little")
+        + bits.to_bytes(2, "little")
+    )
+    body = b"fmt " + len(fmt).to_bytes(4, "little") + fmt
+    body += b"data" + len(frames).to_bytes(4, "little") + frames
+    return b"RIFF" + (len(body) + 4).to_bytes(4, "little") + b"WAVE" + body
+
+
+def test_float32_wav_is_read_as_float() -> None:
+    from mas_sidecar.api import decode_audio
+
+    values = np.array([0.0, 0.5, -0.5, 1.0], dtype="<f4")
+    samples, rate = decode_audio(custom_wav(values.tobytes(), 16000, 1, 32, 3))
+    assert rate == 16000
+    assert np.allclose(samples, values)
+
+
+def test_stereo_wav_is_mixed_to_mono() -> None:
+    from mas_sidecar.api import decode_audio
+
+    # Левый канал 0.5, правый -0.5: среднее равно нулю.
+    values = np.array([16384, -16384] * 800, dtype="<i2")
+    samples, rate = decode_audio(custom_wav(values.tobytes(), 16000, 2, 16, 1))
+    assert rate == 16000
+    assert samples.size == 800
+    assert abs(float(samples[0])) < 0.001
+
+
+def test_24bit_wav_is_scaled() -> None:
+    from mas_sidecar.api import decode_audio
+
+    # 0x400000 — половина шкалы 24 бит, минус — отрицательная половина.
+    frames = bytes([0x00, 0x00, 0x40, 0x00, 0x00, 0xC0])
+    samples, rate = decode_audio(custom_wav(frames, 16000, 1, 24, 1))
+    assert rate == 16000
+    assert np.allclose(samples, [0.5, -0.5])
+
+
+@pytest.fixture()
+def client(tmp_path):
+    app = create_app(tmp_path)
+    provider = FakeProvider()
+    app.state.pool = FakePool(provider)
+    app.state.provider_for_tests = provider
+    with TestClient(app) as test_client:
+        test_client.token = (tmp_path / "api-token").read_text(encoding="utf-8").strip()
+        yield test_client
+
+
+def auth(client) -> dict:
+    return {"Authorization": f"Bearer {client.token}"}
+
+
+def test_requires_token(client) -> None:
+    assert client.get("/v1/models").status_code == 401
+    response = client.get("/v1/models", headers={"Authorization": "Bearer wrong"})
+    assert response.status_code == 401
+    assert "токен" in response.json()["detail"].lower()
+
+
+def test_health_reports_capabilities(client) -> None:
+    response = client.get("/api/v1/health", headers=auth(client))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["service"] == "mas"
+    assert body["capabilities"]["websocket_stream"] is True
+
+
+def test_openai_models_have_openai_shape(client) -> None:
+    body = client.get("/v1/models", headers=auth(client)).json()
+    assert body["object"] == "list"
+    assert any(item["id"] == DEFAULT_MODEL_ID for item in body["data"])
+
+
+def test_openai_transcription_returns_text(client) -> None:
+    response = client.post(
+        "/v1/audio/transcriptions",
+        headers=auth(client),
+        files={"file": ("note.wav", wav_bytes(), "audio/wav")},
+        data={"model": DEFAULT_MODEL_ID, "response_format": "json"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "проверка связи"
+    assert client.app.state.provider_for_tests.calls == 1
+
+
+def test_verbose_json_has_segments(client) -> None:
+    response = client.post(
+        "/api/v1/transcribe",
+        headers=auth(client),
+        files={"file": ("note.wav", wav_bytes(), "audio/wav")},
+        data={"response_format": "verbose_json"},
+    )
+    body = response.json()
+    assert body["task"] == "transcribe"
+    assert body["segments"][0]["text"] == "проверка связи"
+
+
+def test_text_format_is_plain(client) -> None:
+    response = client.post(
+        "/v1/audio/transcriptions",
+        headers=auth(client),
+        files={"file": ("note.wav", wav_bytes(), "audio/wav")},
+        data={"response_format": "text"},
+    )
+    assert response.status_code == 200
+    assert response.text == "проверка связи"
+
+
+def test_raw_pcm_accepted(client) -> None:
+    pcm = (np.zeros(STREAM_RATE, dtype="<i2")).tobytes()
+    response = client.post(
+        "/v1/audio/transcriptions",
+        headers=auth(client),
+        files={"file": ("note.pcm", pcm, "application/octet-stream")},
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_compressed_audio_rejected_with_hint(client) -> None:
+    response = client.post(
+        "/v1/audio/transcriptions",
+        headers=auth(client),
+        files={"file": ("note.webm", b"\x1aE\xdf\xa3" + b"\x00" * 64, "audio/webm")},
+    )
+    assert response.status_code == 415
+    assert "WAV" in response.json()["detail"]
+
+
+def test_websocket_streams_partials_and_final(client) -> None:
+    chunk = (np.zeros(STREAM_RATE * 3, dtype="<i2")).tobytes()
+    with client.websocket_connect(f"/ws/transcribe?token={client.token}") as ws:
+        ready = ws.receive_json()
+        assert ready["type"] == "ready"
+        ws.send_bytes(chunk)
+        ws.send_text('{"type":"stop"}')
+        messages = []
+        while True:
+            message = ws.receive_json()
+            messages.append(message)
+            if message["type"] in {"final", "error"}:
+                break
+    assert messages[-1]["type"] == "final"
+
+
+def test_websocket_rejects_bad_token(client) -> None:
+    with pytest.raises(Exception):
+        with client.websocket_connect("/ws/transcribe?token=nope") as ws:
+            ws.receive_json()

@@ -11,6 +11,11 @@
 - [Сборка и выпуск](RELEASE.md)
 - [Дорожная карта](ROADMAP.md)
 
+## Интеграции
+
+- [Публичный API](API.md) — HTTP, WebSocket и AudioSocket
+- [SIP-телефония](SIP-INTEGRATION.md) — Mango, Asterisk и AudioSocket
+
 ## Процесс
 
 - [ADR — решения](adr/README.md)

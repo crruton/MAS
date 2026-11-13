@@ -38,6 +38,15 @@ class FakePool:
     def acquire(self, model_id: str):
         return FakeProvider(), get_model(model_id)
 
+    def locked(self, provider):
+        return provider
+
+    def lease(self) -> None:
+        pass
+
+    def unlease(self) -> None:
+        pass
+
     def touch(self) -> None:
         pass
 
@@ -87,6 +96,18 @@ def wait_status(store: Store, recording_id: str, timeout: float = 10.0) -> str:
     return status
 
 
+def wait_recordings(store: Store, timeout: float = 10.0) -> list:
+    """Ждёт, пока сервер обработает первое соединение и создаст запись."""
+    deadline = time.monotonic() + timeout
+    recordings: list = []
+    while time.monotonic() < deadline:
+        recordings = store.list_recordings()
+        if recordings:
+            return recordings
+        time.sleep(0.1)
+    return recordings
+
+
 def test_audiosocket_stream_creates_recording(server) -> None:
     async def play() -> None:
         reader, writer = await asyncio.open_connection(server.host, server.port)
@@ -102,7 +123,7 @@ def test_audiosocket_stream_creates_recording(server) -> None:
 
     asyncio.run(play())
 
-    recordings = server.store.list_recordings()
+    recordings = wait_recordings(server.store)
     assert len(recordings) == 1
     recording = recordings[0]
     assert recording.title.startswith("Звонок")
@@ -133,7 +154,7 @@ def test_audiosocket_ignores_unknown_frame_and_dtmf(server) -> None:
 
     asyncio.run(play())
 
-    recordings = server.store.list_recordings()
+    recordings = wait_recordings(server.store)
     assert len(recordings) == 1
     assert wait_status(server.store, recordings[0].id) == "done"
     info = server.store.audio_info(recordings[0].id, "system")

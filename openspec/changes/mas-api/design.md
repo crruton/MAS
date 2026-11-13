@@ -85,7 +85,7 @@ read 3 bytes header ─► read payload ─► switch type
 
 Главный процесс:
 
-- читает токен из `%APPDATA%\MAS\api-token`;
+- читает токен из `%APPDATA%\MAS\data\api-token`;
 - проверяет связь через `/api/v1/health`;
 - отправляет WAV в `/v1/audio/transcriptions`;
 - возвращает текст и время.

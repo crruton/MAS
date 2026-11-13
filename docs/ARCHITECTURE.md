@@ -244,7 +244,7 @@ SIP-транк Mango → Asterisk → AudioSocket, запись Mango по API. 
 | Аудио sidecar | `%APPDATA%\MAS\data\audio\` |
 | WAV оболочки | `%APPDATA%\MAS\recordings\` |
 | Журнал | `%APPDATA%\MAS\mas.log` |
-| Токен API | `%APPDATA%\MAS\api-token` |
+| Токен API | `%APPDATA%\MAS\data\api-token` |
 
 В режиме разработки данные лежат в папке проекта: `MAS/data` и
 `MAS/recordings`. Эти папки в `.gitignore`.
@@ -252,7 +252,7 @@ SIP-транк Mango → Asterisk → AudioSocket, запись Mango по API. 
 ## Безопасность и приватность
 
 - Sidecar слушает только `127.0.0.1` на свободном порту.
-- Внешний API требует Bearer-токен. Токен лежит в `%APPDATA%\MAS\api-token`
+- Внешний API требует Bearer-токен. Токен лежит в `%APPDATA%\MAS\data\api-token`
   с правами владельца и не пишется в журнал.
 - AudioSocket слушает только loopback: в протоколе нет аутентификации.
 - Индикатор записи виден всегда. Скрытой записи нет.
@@ -285,15 +285,22 @@ SIP-транк Mango → Asterisk → AudioSocket, запись Mango по API. 
 - Блочная расшифровка: 3 блока по 10 с, 4 сегмента, тайминги совпадают.
 - Запись часа: рабочий набор 27 МБ, пик 97,6 МБ, WAV 329,6 МБ.
 - Docker после `.wslconfig`: 2,84 ГиБ памяти, 2 CPU, 5 контейнеров поднялись.
-- 87 тестов sidecar проходят.
+- 90 тестов sidecar проходят.
 - Собранный sidecar отвечает `/health` с `protocol=2` и отдаёт 14 моделей.
 - Собранное приложение запускает sidecar. Видны бейдж, 14 моделей и активная
   кнопка записи.
-- Установщик `MAS-0.2.0-setup.exe` собран, размер 186 МБ.
+- Установщик `MAS-0.2.0-setup.exe` собран, размер 178 МБ.
 - `POST /v1/audio/transcriptions` с WAV 20 с: `200` за 16–32 с.
 - WebSocket: 10–14 сегментов за 14–21 с на том же файле.
-- AudioSocket: запись `done`, 12–14 сегментов, WAV 16 кГц.
+- AudioSocket: запись `done`, 10–14 сегментов, WAV 16 кГц.
 - MAI Code получает текст через Electron за 14,0 с.
+- API и запись встречи одновременно: запись `done`, 8 сегментов; два
+  запроса `200`, ошибок нет.
+- Поток WebSocket 630 с за одно соединение: `final` за 33,5 с, 22 сегмента.
+- Установщик `MAS-0.2.0-setup.exe` 178 МБ установлен поверх 0.2.0. Бейдж:
+  `sidecar: работает, порт 8765, протокол 2`, 14 моделей.
+- Собранный MAI Code 0.1.0: «Проверить связь» получает «MAS 0.2.0: связь есть».
+  Токен прочитан из `%APPDATA%\MAS\data\api-token`.
 
 ## Не проверено
 
@@ -304,5 +311,3 @@ SIP-транк Mango → Asterisk → AudioSocket, запись Mango по API. 
 - USB- и Bluetooth-гарнитура.
 - SmartScreen и подпись кода.
 - AudioSocket против настоящего Asterisk и Mango.
-- Одновременная работа API и записи встречи.
-- Собранный sidecar с новым API: установщик не пересобран.

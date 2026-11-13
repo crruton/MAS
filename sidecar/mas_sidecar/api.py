@@ -74,12 +74,31 @@ def require_token(request: Request) -> None:
     if not expected or not provided or not hmac.compare_digest(str(provided), str(expected)):
         raise HTTPException(
             status_code=401,
-            detail="Нужен токен: Authorization: Bearer <токен из %APPDATA%\\MAS\\api-token>",
+            detail="Нужен токен: Authorization: Bearer <токен из %APPDATA%\\MAS\\data\\api-token>",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
 
 # --- Пул провайдеров --------------------------------------------------------
+
+
+class _LockedProvider:
+    """Обёртка, которая не даёт двум потокам войти в модель одновременно.
+
+    GigaAM и faster-whisper не потокобезопасны. Потоковые сессии вызывают
+    ``transcribe`` из своих задач, поэтому доступ идёт через один замок.
+    """
+
+    def __init__(self, provider: AsrProvider, lock: threading.Lock) -> None:
+        self._provider = provider
+        self._lock = lock
+
+    def transcribe(self, samples, sample_rate: int, channel):
+        with self._lock:
+            return self._provider.transcribe(samples, sample_rate, channel)
+
+    def release(self) -> None:
+        self._provider.release()
 
 
 class ProviderPool:
@@ -88,9 +107,14 @@ class ProviderPool:
     def __init__(self, keepalive_seconds: float = DEFAULT_KEEPALIVE_SECONDS) -> None:
         self.keepalive = keepalive_seconds
         self._lock = threading.Lock()
+        # Модель не потокобезопасна: расшифровка идёт строго по одному.
+        self._transcribe_lock = threading.Lock()
         self._provider: AsrProvider | None = None
         self._model_id: str | None = None
         self._last_used = 0.0
+        # Сколько потоковых сессий держат модель. Пока счётчик больше нуля,
+        # менять модель и выгружать её по простою нельзя.
+        self._leases = 0
         self._stop = threading.Event()
         self._watchdog: threading.Thread | None = None
 
@@ -113,6 +137,11 @@ class ProviderPool:
             if self._provider is not None and self._model_id == model_id:
                 self._last_used = time.monotonic()
                 return self._provider, spec
+            if self._leases > 0:
+                raise AsrError(
+                    f"Модель {self._model_id} занята потоком. "
+                    f"Дождитесь завершения или завершите поток."
+                )
             previous = self._provider
             self._provider = None
             self._model_id = None
@@ -126,6 +155,26 @@ class ProviderPool:
             self._model_id = model_id
             self._last_used = time.monotonic()
         return provider, spec
+
+    def locked(self, provider: AsrProvider) -> AsrProvider:
+        """Оборачивает провайдер общим замком расшифровки."""
+        return _LockedProvider(provider, self._transcribe_lock)
+
+    def transcribe(self, provider: AsrProvider, samples, sample_rate: int, channel):
+        """Один вызов модели под общим замком."""
+        with self._transcribe_lock:
+            return provider.transcribe(samples, sample_rate, channel)
+
+    def lease(self) -> None:
+        """Потоковая сессия берёт модель в аренду."""
+        with self._lock:
+            self._leases += 1
+            self._last_used = time.monotonic()
+
+    def unlease(self) -> None:
+        with self._lock:
+            self._leases = max(0, self._leases - 1)
+            self._last_used = time.monotonic()
 
     def touch(self) -> None:
         """Отмечает использование: сторож не выгрузит модель во время сессии."""
@@ -144,6 +193,8 @@ class ProviderPool:
         moment = time.monotonic() if now is None else now
         with self._lock:
             if self._provider is None:
+                return False
+            if self._leases > 0:
                 return False
             if moment - self._last_used <= self.keepalive:
                 return False
@@ -428,7 +479,9 @@ def build_router() -> APIRouter:
 
         prepared = resample(samples, rate, STREAM_RATE)
         try:
-            result = provider.transcribe(prepared, STREAM_RATE, _channel(channel))
+            result = pool(request).transcribe(
+                provider, prepared, STREAM_RATE, _channel(channel)
+            )
         except AsrError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
         pool(request).touch()
@@ -489,7 +542,10 @@ def build_router() -> APIRouter:
             await websocket.close(code=4400)
             return
 
-        session = StreamSession(provider, channel=_channel(channel), sample_rate=sample_rate)
+        pool_ref.lease()
+        session = StreamSession(
+            pool_ref.locked(provider), channel=_channel(channel), sample_rate=sample_rate
+        )
         await websocket.send_json(
             {"type": "ready", "model": spec.id, "sample_rate": sample_rate, "channel": channel}
         )
@@ -534,6 +590,7 @@ def build_router() -> APIRouter:
         except WebSocketDisconnect:
             pass
         finally:
+            pool_ref.unlease()
             try:
                 await websocket.close()
             except RuntimeError:

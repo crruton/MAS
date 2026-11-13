@@ -7,13 +7,17 @@
 from __future__ import annotations
 
 import io
+import threading
+import time
 import wave
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from mas_sidecar.api import ProviderPool
 from mas_sidecar.models import DEFAULT_MODEL_ID, get_model
+from mas_sidecar.providers import AsrError
 from mas_sidecar.server import create_app
 from mas_sidecar.streaming import STREAM_RATE
 from mas_sidecar.types import AsrResult, AsrSegment
@@ -46,6 +50,18 @@ class FakePool:
 
     def acquire(self, model_id: str):
         return self.provider, get_model(model_id)
+
+    def locked(self, provider):
+        return provider
+
+    def transcribe(self, provider, samples, sample_rate, channel):
+        return provider.transcribe(samples, sample_rate, channel)
+
+    def lease(self) -> None:
+        pass
+
+    def unlease(self) -> None:
+        pass
 
     def touch(self) -> None:
         pass
@@ -220,3 +236,68 @@ def test_websocket_rejects_bad_token(client) -> None:
     with pytest.raises(Exception):
         with client.websocket_connect("/ws/transcribe?token=nope") as ws:
             ws.receive_json()
+
+
+class OverlapProvider:
+    """Считает одновременные входы: замок пула должен дать ровно один."""
+
+    def __init__(self) -> None:
+        self.active = 0
+        self.max_active = 0
+        self._guard = threading.Lock()
+
+    def transcribe(self, samples: np.ndarray, sample_rate: int, channel):  # noqa: ANN001
+        with self._guard:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        time.sleep(0.05)
+        with self._guard:
+            self.active -= 1
+        return AsrResult(channel=channel, segments=[], language="ru")
+
+    def release(self) -> None:
+        pass
+
+
+def test_pool_serializes_transcribe_calls() -> None:
+    """Модель не должна расшифровывать два запроса одновременно."""
+    pool = ProviderPool(keepalive_seconds=1.0)
+    provider = OverlapProvider()
+    threads = [
+        threading.Thread(
+            target=pool.transcribe,
+            args=(provider, np.zeros(1600, dtype=np.float32), STREAM_RATE, "system"),
+        )
+        for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert provider.max_active == 1
+
+
+def test_pool_refuses_model_switch_during_stream() -> None:
+    """Пока поток держит модель, другой модели в памяти не место."""
+    pool = ProviderPool(keepalive_seconds=1.0)
+    pool._provider = OverlapProvider()
+    pool._model_id = DEFAULT_MODEL_ID
+    pool.lease()
+    with pytest.raises(AsrError):
+        pool.acquire("gigaam-v3-e2e-rnnt")
+    pool.unlease()
+    # После аренды модель снова можно менять.
+    assert pool._leases == 0
+
+
+def test_idle_release_waits_for_stream() -> None:
+    pool = ProviderPool(keepalive_seconds=1.0)
+    provider = OverlapProvider()
+    pool._provider = provider
+    pool._model_id = DEFAULT_MODEL_ID
+    pool._last_used = 0.0
+    pool.lease()
+    assert pool.release_idle(now=time.monotonic() + 3600) is False
+    pool.unlease()
+    pool._last_used = 0.0
+    assert pool.release_idle(now=time.monotonic() + 3600) is True

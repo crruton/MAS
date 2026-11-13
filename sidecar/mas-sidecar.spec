@@ -40,6 +40,9 @@ hiddenimports += collect_submodules("uvicorn")
 hiddenimports += collect_submodules("truststore")
 hiddenimports += [
     "mas_sidecar.server",
+    "mas_sidecar.api",
+    "mas_sidecar.audiosocket",
+    "mas_sidecar.streaming",
     "mas_sidecar.store",
     "mas_sidecar.notes",
     "mas_sidecar.export",

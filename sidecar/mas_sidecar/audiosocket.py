@@ -209,6 +209,7 @@ class AudioSocketServer:
                 samples = pcm16_to_float(payload)
                 prepared = resample(samples, frame_rate, STREAM_RATE)
                 audio_writer.write(prepared)  # type: ignore[union-attr]
+                self.pool.touch()
                 produced = await asyncio.to_thread(session.feed, prepared)
                 if produced:
                     segments_written += await asyncio.to_thread(
@@ -239,6 +240,8 @@ class AudioSocketServer:
                 await writer.wait_closed()
             except Exception:  # noqa: BLE001
                 pass
+            if session is not None:
+                self.pool.unlease()
             self.pool.touch()
 
     def _open_stream(self, uuid_hex: str, rate: int) -> tuple[str | None, ChannelWriter | None, StreamSession | None]:
@@ -253,12 +256,15 @@ class AudioSocketServer:
         recording = self.store.create_recording(f"Звонок {short}", self.model_id)
         audio_writer = self.store.open_audio_writer(recording.id, self.channel, STREAM_RATE)
         session = StreamSession(
-            provider,
+            self.pool.locked(provider),
             channel=self.channel,  # type: ignore[arg-type]
             sample_rate=STREAM_RATE,
             window_seconds=self.window_seconds,
             hop_seconds=self.window_seconds,
         )
+        # Аренда держит модель до конца звонка: смена модели во время
+        # разговора и выгрузка по простою недопустимы.
+        self.pool.lease()
         self.store.set_status(recording.id, "recording")
         return recording.id, audio_writer, session
 

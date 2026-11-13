@@ -598,6 +598,18 @@ dialog .row label {
   width: 96px;
 }
 
+dialog .row label.check-label {
+  width: auto;
+  white-space: normal;
+  color: var(--text);
+}
+
+dialog .row input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
 dialog .hint {
   margin: 0 0 10px;
 }

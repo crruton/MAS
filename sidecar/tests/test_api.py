@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from mas_sidecar.api import ProviderPool
+from mas_sidecar.api import ProviderPool, keepalive_seconds
 from mas_sidecar.models import DEFAULT_MODEL_ID, get_model
 from mas_sidecar.providers import AsrError
 from mas_sidecar.server import create_app
@@ -301,3 +301,81 @@ def test_idle_release_waits_for_stream() -> None:
     pool.unlease()
     pool._last_used = 0.0
     assert pool.release_idle(now=time.monotonic() + 3600) is True
+
+
+def test_keepalive_never_keeps_model() -> None:
+    """Режим «never» не выгружает модель даже через сутки простоя."""
+    pool = ProviderPool(keepalive_seconds=None)
+    provider = OverlapProvider()
+    pool._provider = provider
+    pool._model_id = DEFAULT_MODEL_ID
+    pool._last_used = 0.0
+    assert pool.release_idle(now=time.monotonic() + 86400) is False
+    assert pool.loaded_model == DEFAULT_MODEL_ID
+    assert pool._provider is provider
+
+
+def test_keepalive_env_parses_never_and_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAS_ASR_KEEPALIVE_S", "never")
+    assert keepalive_seconds() is None
+    monkeypatch.setenv("MAS_ASR_KEEPALIVE_S", "0")
+    assert keepalive_seconds() == 0.0
+    monkeypatch.setenv("MAS_ASR_KEEPALIVE_S", "45")
+    assert keepalive_seconds() == 45.0
+
+
+def test_preload_builds_model_once() -> None:
+    """Повторная прогрузка берёт готовую модель, а не собирает новую."""
+    pool = ProviderPool(keepalive_seconds=None)
+    builds: list[str] = []
+
+    def build(spec):  # noqa: ANN001
+        builds.append(spec.id)
+        return OverlapProvider()
+
+    pool._build = build
+    assert pool.preload(DEFAULT_MODEL_ID) == DEFAULT_MODEL_ID
+    assert pool.preload(DEFAULT_MODEL_ID) == DEFAULT_MODEL_ID
+    assert builds == [DEFAULT_MODEL_ID]
+
+
+def test_preload_and_first_request_build_one_model() -> None:
+    """Прогрузка и первый запрос не собирают две копии одной модели."""
+    pool = ProviderPool(keepalive_seconds=None)
+    builds: list[str] = []
+    gate = threading.Barrier(2)
+
+    def build(spec):  # noqa: ANN001
+        builds.append(spec.id)
+        time.sleep(0.2)
+        return OverlapProvider()
+
+    pool._build = build
+
+    def warmup() -> None:
+        gate.wait()
+        pool.preload(DEFAULT_MODEL_ID)
+
+    threads = [threading.Thread(target=warmup) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert builds == [DEFAULT_MODEL_ID]
+    assert pool.loaded_model == DEFAULT_MODEL_ID
+
+
+def test_build_loads_model_weights(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Создание провайдера не читает веса: это делает прогрев."""
+    warmups: list[str] = []
+
+    class WarmProvider(OverlapProvider):
+        def warmup(self) -> None:
+            warmups.append(DEFAULT_MODEL_ID)
+
+    monkeypatch.setattr("mas_sidecar.api.create_provider", lambda *args, **kwargs: WarmProvider())
+    pool = ProviderPool(keepalive_seconds=None)
+    provider = pool._build(get_model(DEFAULT_MODEL_ID))
+    assert isinstance(provider, WarmProvider)
+    assert warmups == [DEFAULT_MODEL_ID]

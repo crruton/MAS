@@ -45,6 +45,10 @@ const DEFAULT_SETTINGS = {
   llmApiKey: '',
   asrBaseUrl: '',
   asrApiKey: '',
+  // Запускать MAS при входе в Windows: 40 с старта уходят в фон.
+  autoStart: true,
+  // Держать модель в памяти: первая фраза не ждёт загрузку.
+  keepModel: true,
 };
 
 let win = null;
@@ -60,6 +64,11 @@ let settings = { ...DEFAULT_SETTINGS };
 const autoTest = process.argv.includes('--auto-test');
 // Модель для автотеста: --model=tiny. Без флага берётся модель по умолчанию.
 const autoTestModel = (process.argv.find((arg) => arg.startsWith('--model=')) || '').split('=')[1] || null;
+// Автозапуск передаёт --hidden: окно живёт в трее и не мешает входу.
+const startHidden = process.argv.includes('--hidden');
+// Первое окно при автозапуске остаётся скрытым. Флаг снимается, когда
+// пользователь сам открывает окно.
+let pendingHiddenShow = startHidden;
 
 function logToFile(message) {
   try {
@@ -78,13 +87,28 @@ process.on('unhandledRejection', (reason) => {
 
 // --- Настройки ---
 
+/** Приводит настройки к типам по умолчанию: строки и флаги. */
+function normalizeSettings(raw) {
+  const next = {};
+  for (const [key, fallback] of Object.entries(DEFAULT_SETTINGS)) {
+    if (typeof fallback === 'boolean') {
+      // Старый settings.json не знал про флаги: тогда действует значение
+      // по умолчанию. Строку «false» за флаг не принимаем.
+      next[key] = typeof raw[key] === 'boolean' ? raw[key] : fallback;
+    } else {
+      next[key] = typeof raw[key] === 'string' ? raw[key].trim() : fallback;
+    }
+  }
+  return next;
+}
+
 function readSettings() {
   try {
     let raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
     // Блокнот и PowerShell могут записать BOM. JSON.parse на нём падает.
     if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
     const parsed = JSON.parse(raw);
-    settings = { ...DEFAULT_SETTINGS, ...parsed };
+    settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...parsed });
   } catch {
     settings = { ...DEFAULT_SETTINGS };
   }
@@ -92,17 +116,30 @@ function readSettings() {
 }
 
 function writeSettings(patch) {
-  const next = { ...settings, ...patch };
-  for (const key of Object.keys(DEFAULT_SETTINGS)) {
-    if (typeof next[key] !== 'string') next[key] = '';
-    next[key] = next[key].trim();
-  }
-  settings = next;
+  settings = normalizeSettings({ ...settings, ...patch });
   fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
   const tmp = `${SETTINGS_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2), 'utf8');
   fs.renameSync(tmp, SETTINGS_FILE);
   return settings;
+}
+
+/** Прописывает или убирает MAS из автозапуска Windows. */
+function applyAutoStart() {
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: Boolean(settings.autoStart),
+      // Имя значения в реестре. Без него Electron пишет electron.app.MAS.
+      name: 'MAS',
+      path: process.execPath,
+      args: ['--hidden'],
+    });
+    // Ранняя сборка писала значение electron.app.MAS. Убираем дубль.
+    app.setLoginItemSettings({ openAtLogin: false, name: 'electron.app.MAS' });
+  } catch (error) {
+    logToFile(`Автозапуск не изменён: ${error.message}`);
+  }
 }
 
 /** Переменные окружения для sidecar: только заполненные значения. */
@@ -114,6 +151,11 @@ function sidecarEnv() {
   if (settings.asrBaseUrl) env.MAS_ASR_BASE_URL = settings.asrBaseUrl;
   if (settings.asrApiKey) env.MAS_ASR_API_KEY = settings.asrApiKey;
   if (EXPORT_DIR) env.MAS_EXPORT_DIR = EXPORT_DIR;
+  if (settings.keepModel) {
+    // Модель не выгружается по простою и прогревается сразу после старта.
+    env.MAS_ASR_KEEPALIVE_S = 'never';
+    env.MAS_ASR_PRELOAD = '1';
+  }
   return env;
 }
 
@@ -218,6 +260,7 @@ function sendToggle() {
 // --- Окно ---
 
 function showWindow() {
+  pendingHiddenShow = false;
   if (!win || win.isDestroyed()) {
     createWindow();
     return;
@@ -265,7 +308,11 @@ function createWindow() {
   });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    // При автозапуске окно не показываем: пользователь откроет его из трея.
+    if (!pendingHiddenShow) win.show();
+    pendingHiddenShow = false;
+  });
   win.on('close', (event) => {
     // Закрытие окна прячет приложение в трей. Выход — через меню трея.
     if (!isQuitting) {
@@ -307,6 +354,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     nativeTheme.themeSource = 'dark';
     readSettings();
+    applyAutoStart();
     fs.mkdirSync(OUT_DIR, { recursive: true });
     fs.mkdirSync(DATA_DIR, { recursive: true });
     EXPORT_DIR = path.join(app.getPath('desktop'), 'MAS');
@@ -491,13 +539,20 @@ ipcMain.handle('config:get', async () => {
 
 ipcMain.handle('config:set', async (_event, patch) => {
   const allowed = {};
-  for (const key of Object.keys(DEFAULT_SETTINGS)) {
-    if (typeof patch?.[key] === 'string') allowed[key] = patch[key];
+  for (const [key, fallback] of Object.entries(DEFAULT_SETTINGS)) {
+    const value = patch?.[key];
+    if (typeof fallback === 'boolean') {
+      // Флаг принимаем только настоящим boolean, не строкой.
+      if (typeof value === 'boolean') allowed[key] = value;
+    } else if (typeof value === 'string') {
+      allowed[key] = value;
+    }
   }
   // Маска означает «не менять ключ».
   if (allowed.llmApiKey === '***') delete allowed.llmApiKey;
   if (allowed.asrApiKey === '***') delete allowed.asrApiKey;
   writeSettings(allowed);
+  applyAutoStart();
   return { ok: true };
 });
 

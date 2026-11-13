@@ -166,6 +166,26 @@
           </div>
         </fieldset>
 
+        <fieldset>
+          <legend>Запуск и память</legend>
+          <p class="hint">
+            Автозапуск убирает холодный старт: MAS поднимается при входе в Windows
+            и ждёт в трее. Загруженная модель убирает паузу перед первой фразой.
+          </p>
+          <div class="row">
+            <input id="auto-start" type="checkbox" />
+            <label for="auto-start" class="check-label">Запускать MAS при входе в Windows</label>
+          </div>
+          <div class="row">
+            <input id="keep-model" type="checkbox" />
+            <label for="keep-model" class="check-label">Держать модель загруженной</label>
+          </div>
+          <p class="hint">
+            Модель в памяти занимает 0,4–0,6 ГБ ОЗУ. Без неё первая фраза ждёт
+            3–5 с. Простой процесс не нагружает процессор.
+          </p>
+        </fieldset>
+
         <p id="settings-status" class="hint"></p>
         <p class="hint">Каждая готовая встреча сохраняется в папку MAS на рабочем столе, внутри — папка дня.</p>
 

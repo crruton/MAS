@@ -610,6 +610,19 @@ def main() -> None:
     # Порт печатаем до старта, чтобы оболочка успела прочитать строку.
     print(f"PORT={port}", flush=True)
     print(f"API=http://127.0.0.1:{port}", flush=True)
+
+    # Прогрев модели идёт после открытия порта: /health отвечает сразу,
+    # а первый запрос ждёт не сборку, а только окончание прогрева.
+    if os.environ.get("MAS_ASR_PRELOAD", "").strip().lower() in {"1", "true", "yes", "on"}:
+        def warmup() -> None:
+            try:
+                loaded = pool.preload(DEFAULT_MODEL_ID)
+                print(f"MODEL={loaded}", flush=True)
+            except Exception as error:  # noqa: BLE001 — прогрев не должен ронять сервер
+                print(f"MAS preload: модель не загружена: {error}", flush=True)
+
+        threading.Thread(target=warmup, name="mas-model-preload", daemon=True).start()
+
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 

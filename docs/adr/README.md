@@ -27,3 +27,4 @@ ADR фиксируют решения, которые дорого менять:
 | [0009](0009-fonovaya-obrabotka-i-eksport.md) | Фоновая обработка и автоэкспорт | accepted | 2026-11-10 |
 | [0010](0010-gigaam-i-limit-resursov.md) | GigaAM-v3 и ограничение ресурсов расшифровки | accepted | 2026-11-11 |
 | [0011](0011-api-i-audiosocket.md) | Публичный API, AudioSocket и голосовой ввод в MAI Code | accepted | 2026-11-12 |
+| [0012](0012-avtozapusk-i-model-v-pamyati.md) | Автозапуск MAS и модель в памяти | accepted | 2026-11-13 |

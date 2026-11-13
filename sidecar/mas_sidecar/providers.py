@@ -95,6 +95,13 @@ class AsrProvider(ABC):
     def release(self) -> None:
         """Освобождает память модели. Базовая реализация ничего не делает."""
 
+    def warmup(self) -> None:
+        """Загружает веса модели без расшифровки.
+
+        Нужно для прогрева при старте: создание провайдера не читает веса.
+        Базовая реализация ничего не делает: облачным моделям грузить нечего.
+        """
+
     @property
     def model_id(self) -> str:
         return self.spec.id
@@ -156,6 +163,10 @@ class FasterWhisperProvider(AsrProvider):
         """Убирает модель из кэша, чтобы освободить память после задания."""
         self._cache.pop((self.spec.id, self.device, self.compute_type), None)
         gc.collect()
+
+    def warmup(self) -> None:
+        """Загружает веса Whisper заранее."""
+        self._load()
 
     def transcribe(self, samples: np.ndarray, sample_rate: int, channel: Channel) -> AsrResult:
         started = time.monotonic()
@@ -270,6 +281,10 @@ class GigaAMOnnxProvider(AsrProvider):
 
         self._cache[key] = (model, vad)
         self._model, self._vad = model, vad
+
+    def warmup(self) -> None:
+        """Загружает веса GigaAM и VAD заранее."""
+        self._load()
 
     def _recognize(
         self,

@@ -104,11 +104,15 @@ class _LockedProvider:
 class ProviderPool:
     """Держит одну локальную модель загруженной и выгружает её по простою."""
 
-    def __init__(self, keepalive_seconds: float = DEFAULT_KEEPALIVE_SECONDS) -> None:
+    def __init__(self, keepalive_seconds: float | None = DEFAULT_KEEPALIVE_SECONDS) -> None:
+        # None означает «не выгружать»: модель остаётся в памяти до выхода.
         self.keepalive = keepalive_seconds
         self._lock = threading.Lock()
         # Модель не потокобезопасна: расшифровка идёт строго по одному.
         self._transcribe_lock = threading.Lock()
+        # Сборка модели идёт долго. Замок не даёт прогрузке и первому
+        # запросу собрать две копии одной модели.
+        self._build_lock = threading.Lock()
         self._provider: AsrProvider | None = None
         self._model_id: str | None = None
         self._last_used = 0.0
@@ -119,12 +123,16 @@ class ProviderPool:
         self._watchdog: threading.Thread | None = None
 
     def _build(self, spec: ModelSpec) -> AsrProvider:
-        return create_provider(
+        provider = create_provider(
             spec,
             api_key=os.environ.get(spec.key_env) if spec.key_env else None,
             base_url=os.environ.get("MAS_ASR_BASE_URL"),
             api_model=os.environ.get("MAS_ASR_MODEL"),
         )
+        # Провайдер создаётся лениво: веса читаются только здесь. Прогрев
+        # идёт под замком сборки, поэтому модель грузится один раз.
+        provider.warmup()
+        return provider
 
     def acquire(self, model_id: str) -> tuple[AsrProvider, ModelSpec]:
         """Возвращает провайдер модели. Старую модель освобождает."""
@@ -142,19 +150,42 @@ class ProviderPool:
                     f"Модель {self._model_id} занята потоком. "
                     f"Дождитесь завершения или завершите поток."
                 )
-            previous = self._provider
-            self._provider = None
-            self._model_id = None
-            self._last_used = 0.0
-        if previous is not None:
-            previous.release()
 
-        provider = self._build(spec)
-        with self._lock:
-            self._provider = provider
-            self._model_id = model_id
-            self._last_used = time.monotonic()
+        # Сборка идёт вне основного замка, но строго по одной за раз.
+        # После ожидания проверяем снова: нужную модель мог собрать другой
+        # поток, например прогрузка при старте.
+        with self._build_lock:
+            with self._lock:
+                if self._provider is not None and self._model_id == model_id:
+                    self._last_used = time.monotonic()
+                    return self._provider, spec
+                if self._leases > 0:
+                    raise AsrError(
+                        f"Модель {self._model_id} занята потоком. "
+                        f"Дождитесь завершения или завершите поток."
+                    )
+                previous = self._provider
+                self._provider = None
+                self._model_id = None
+                self._last_used = 0.0
+            if previous is not None:
+                previous.release()
+
+            provider = self._build(spec)
+            with self._lock:
+                self._provider = provider
+                self._model_id = model_id
+                self._last_used = time.monotonic()
         return provider, spec
+
+    def preload(self, model_id: str = DEFAULT_MODEL_ID) -> str | None:
+        """Загружает модель заранее, чтобы первый запрос не ждал сборку.
+
+        Ошибку не скрывает: вызывающий код решает, писать её в журнал или
+        продолжать без прогрева.
+        """
+        self.acquire(model_id)
+        return self.loaded_model
 
     def locked(self, provider: AsrProvider) -> AsrProvider:
         """Оборачивает провайдер общим замком расшифровки."""
@@ -190,6 +221,9 @@ class ProviderPool:
 
     def release_idle(self, now: float | None = None) -> bool:
         """Выгружает модель, если она не использовалась дольше keepalive."""
+        if self.keepalive is None:
+            # Режим «держать постоянно»: память освобождает только выход.
+            return False
         moment = time.monotonic() if now is None else now
         with self._lock:
             if self._provider is None:
@@ -228,9 +262,17 @@ class ProviderPool:
             provider.release()
 
 
-def keepalive_seconds() -> float:
+def keepalive_seconds() -> float | None:
+    """Таймаут простоя модели. None — держать модель до выхода.
+
+    Значение ``never`` (а также ``inf`` и ``none``) отключает выгрузку.
+    Число 0 по-прежнему означает «выгрузить сразу после запроса».
+    """
     raw = os.environ.get("MAS_ASR_KEEPALIVE_S")
     if raw:
+        text = raw.strip().lower()
+        if text in {"never", "inf", "none"}:
+            return None
         try:
             return max(0.0, float(raw))
         except ValueError:

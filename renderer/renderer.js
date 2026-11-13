@@ -59,6 +59,8 @@ const el = {
   llmKey: document.getElementById('llm-key'),
   asrBase: document.getElementById('asr-base'),
   asrKey: document.getElementById('asr-key'),
+  autoStart: document.getElementById('auto-start'),
+  keepModel: document.getElementById('keep-model'),
 };
 
 let running = false;
@@ -833,6 +835,8 @@ el.settingsOpen.addEventListener('click', async () => {
   el.asrBase.value = config.settings.asrBaseUrl || '';
   el.asrKey.value = '';
   el.asrKey.placeholder = config.hasKeys.asr ? 'ключ сохранён (оставьте пустым)' : 'обычно не нужен';
+  el.autoStart.checked = config.settings.autoStart !== false;
+  el.keepModel.checked = config.settings.keepModel !== false;
   el.settingsStatus.textContent = config.runtime
     ? `LLM: ${config.runtime.llm.configured ? config.runtime.llm.model : 'ключ не задан'} · данные: ${config.dataDir}`
     : 'sidecar недоступен';
@@ -848,6 +852,8 @@ el.settingsSave.addEventListener('click', async () => {
     llmBaseUrl: el.llmBase.value,
     llmModel: el.llmModel.value,
     asrBaseUrl: el.asrBase.value,
+    autoStart: el.autoStart.checked,
+    keepModel: el.keepModel.checked,
   };
   if (el.llmKey.value) patch.llmApiKey = el.llmKey.value;
   else if (settingsState?.hasKeys.llm) patch.llmApiKey = '***';

@@ -30,7 +30,7 @@ Sidecar уже слушает `127.0.0.1` и отдаёт HTTP. Через ту�
    в дистрибутив, поэтому путь `Path(__file__).parent / "web"` работает и в
    PyInstaller-сборке. Проверено на собранном sidecar.
 
-Проверка: три теста `sidecar/tests/test_web.py`, прогон в Chromium через
+Проверка: четыре теста `sidecar/tests/test_web.py`, прогон в Chromium через
 Electron с подставным микрофоном, запуск собранного sidecar.
 
 ## Альтернативы

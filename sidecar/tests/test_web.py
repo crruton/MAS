@@ -19,7 +19,21 @@ def test_manifest_has_json_type(tmp_path) -> None:
     response = TestClient(create_app(tmp_path)).get("/app/manifest.webmanifest")
     assert response.status_code == 200
     assert "manifest+json" in response.headers["content-type"]
-    assert response.json()["short_name"] == "MAS"
+    body = response.json()
+    assert body["short_name"] == "MAS"
+    sizes = {icon["sizes"] for icon in body["icons"]}
+    assert {"192x192", "512x512"} <= sizes
+
+
+def test_ios_icon_is_png(tmp_path) -> None:
+    # iOS не принимает SVG в apple-touch-icon: нужен PNG.
+    client = TestClient(create_app(tmp_path))
+    page = client.get("/app/")
+    assert "icon-180.png" in page.text
+    icon = client.get("/app/icon-180.png")
+    assert icon.status_code == 200
+    assert icon.headers["content-type"] == "image/png"
+    assert icon.content.startswith(b"\x89PNG")
 
 
 def test_root_redirects_to_pwa(tmp_path) -> None:

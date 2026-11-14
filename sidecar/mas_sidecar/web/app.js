@@ -1,12 +1,12 @@
 /*
- * PWA-РєР»РёРµРЅС‚ MAS.
+ * PWA-клиент MAS.
  *
- * Р Р°Р±РѕС‚Р°РµС‚ РЅР° С‚РѕРј Р¶Рµ Р°РґСЂРµСЃРµ, С‡С‚Рѕ Рё sidecar: СЃС‚СЂР°РЅРёС†Сѓ РѕС‚РґР°С‘С‚ СЃР°Рј API.
- * Р—Р°РїРёСЃСЊ РёРґС‘С‚ С‡РµСЂРµР· getUserMedia, Р·РІСѓРє РїРµСЂРµРІРѕРґРёС‚СЃСЏ РІ WAV PCM16 16 РєР“С†
- * Рё СѓС…РѕРґРёС‚ РІ POST /api/v1/transcribe СЃ Bearer-С‚РѕРєРµРЅРѕРј.
+ * Работает на том же адресе, что и sidecar: страницу отдаёт сам API.
+ * Запись идёт через getUserMedia, звук переводится в WAV PCM16 16 кГц
+ * и уходит в POST /api/v1/transcribe с Bearer-токеном.
  *
- * РўРѕРєРµРЅ С…СЂР°РЅРёС‚СЃСЏ РІ localStorage СЌС‚РѕРіРѕ Р±СЂР°СѓР·РµСЂР° Рё РЅРµ СѓС…РѕРґРёС‚ РЅРёРєСѓРґР°,
- * РєСЂРѕРјРµ СЃР°РјРѕРіРѕ MAS.
+ * Токен хранится в localStorage этого браузера и не уходит никуда,
+ * кроме самого MAS.
  */
 
 const TOKEN_KEY = 'mas.token';
@@ -45,7 +45,7 @@ const state = {
   busy: false,
 };
 
-/* ---------- РЎРѕСЃС‚РѕСЏРЅРёРµ ---------- */
+/* ---------- Состояние ---------- */
 
 function getToken() {
   return (localStorage.getItem(TOKEN_KEY) || '').trim();
@@ -68,7 +68,21 @@ function formatTime(seconds) {
   return `${m}:${s}`;
 }
 
-/* ---------- РўРѕРєРµРЅ Рё СЃРІСЏР·СЊ ---------- */
+/**
+ * Сигнал отмены по таймауту.
+ * AbortSignal.timeout появился только в iOS 16. На более старых Safari его
+ * нет, поэтому нужен запасной путь через AbortController.
+ */
+function timeoutSignal(ms) {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(ms);
+  }
+  const controller = new AbortController();
+  window.setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
+/* ---------- Токен и связь ---------- */
 
 ui.settingsToggle.addEventListener('click', () => {
   const hidden = ui.settings.classList.toggle('hidden');
@@ -80,42 +94,42 @@ ui.saveToken.addEventListener('click', () => {
   const value = ui.token.value.trim();
   if (!value) {
     localStorage.removeItem(TOKEN_KEY);
-    setHealth('РўРѕРєРµРЅ СѓРґР°Р»С‘РЅ РёР· СЌС‚РѕРіРѕ Р±СЂР°СѓР·РµСЂР°.', '');
+    setHealth('Токен удалён из этого браузера.', '');
     return;
   }
   localStorage.setItem(TOKEN_KEY, value);
-  setHealth('РўРѕРєРµРЅ СЃРѕС…СЂР°РЅС‘РЅ.', 'ok');
+  setHealth('Токен сохранён.', 'ok');
 });
 
 ui.check.addEventListener('click', async () => {
   const token = getToken();
   if (!token) {
-    setHealth('РЎРЅР°С‡Р°Р»Р° РІСЃС‚Р°РІСЊС‚Рµ С‚РѕРєРµРЅ.', 'error');
+    setHealth('Сначала вставьте токен.', 'error');
     return;
   }
-  setHealth('РџСЂРѕРІРµСЂСЏСЋвЂ¦');
+  setHealth('Проверяю…');
   try {
     const response = await fetch('/api/v1/health', {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(8000),
+      signal: timeoutSignal(8000),
     });
     if (response.status === 401) {
-      setHealth('MAS РѕС‚РєР»РѕРЅРёР» С‚РѕРєРµРЅ.', 'error');
+      setHealth('MAS отклонил токен.', 'error');
       return;
     }
     if (!response.ok) {
-      setHealth(`MAS РѕС‚РІРµС‚РёР» HTTP ${response.status}.`, 'error');
+      setHealth(`MAS ответил HTTP ${response.status}.`, 'error');
       return;
     }
     const body = await response.json();
-    const model = body.model_loaded || 'РјРѕРґРµР»СЊ РµС‰С‘ РіСЂСѓР·РёС‚СЃСЏ';
-    setHealth(`РЎРІСЏР·СЊ РµСЃС‚СЊ: MAS ${body.version}, ${model}.`, 'ok');
+    const model = body.model_loaded || 'модель ещё грузится';
+    setHealth(`Связь есть: MAS ${body.version}, ${model}.`, 'ok');
   } catch {
-    setHealth('MAS РЅРµ РѕС‚РІРµС‡Р°РµС‚. РџСЂРѕРІРµСЂСЊС‚Рµ Р°РґСЂРµСЃ Рё С‚СѓРЅРЅРµР»СЊ.', 'error');
+    setHealth('MAS не отвечает. Проверьте адрес и туннель.', 'error');
   }
 });
 
-/* ---------- Р—Р°РїРёСЃСЊ ---------- */
+/* ---------- Запись ---------- */
 
 function pickMimeType() {
   const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', ''];
@@ -132,24 +146,28 @@ async function startRecording() {
   if (!getToken()) {
     ui.settings.classList.remove('hidden');
     ui.settingsToggle.setAttribute('aria-expanded', 'true');
-    setStatus('РќСѓР¶РµРЅ С‚РѕРєРµРЅ MAS. РћС‚РєСЂРѕР№С‚Рµ РЅР°СЃС‚СЂРѕР№РєРё.', 'error');
+    setStatus('Нужен токен MAS. Откройте настройки.', 'error');
     return;
   }
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-    setStatus('Р‘СЂР°СѓР·РµСЂ РЅРµ СѓРјРµРµС‚ Р·Р°РїРёСЃС‹РІР°С‚СЊ Р·РІСѓРє.', 'error');
+    setStatus('Браузер не умеет записывать звук.', 'error');
     return;
   }
 
   try {
-    state.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-    });
+    // Простые ограничения: Safari на iPhone отвергает неизвестные ему
+    // параметры, а моно и 16 кГц всё равно получаются при конвертации.
+    state.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
-    const denied = error?.name === 'NotAllowedError' || error?.name === 'SecurityError';
+    const name = error?.name;
+    const denied = name === 'NotAllowedError' || name === 'SecurityError';
+    const busy = name === 'NotReadableError' || name === 'TrackStartError';
     setStatus(
       denied
-        ? 'РќРµС‚ РґРѕСЃС‚СѓРїР° Рє РјРёРєСЂРѕС„РѕРЅСѓ. Р Р°Р·СЂРµС€РёС‚Рµ РµРіРѕ РІ РЅР°СЃС‚СЂРѕР№РєР°С… Р±СЂР°СѓР·РµСЂР°.'
-        : 'РњРёРєСЂРѕС„РѕРЅ РЅРµ РЅР°Р№РґРµРЅ.',
+        ? 'Нет доступа к микрофону. Разрешите его в настройках браузера.'
+        : busy
+          ? 'Микрофон занят другим приложением. Закройте его и повторите.'
+          : 'Микрофон не найден.',
       'error',
     );
     return;
@@ -162,7 +180,7 @@ async function startRecording() {
   });
   state.recorder.addEventListener('stop', () => {
     finishRecording().catch((error) => {
-      setStatus(error?.message || 'РќРµ СѓРґР°Р»РѕСЃСЊ РѕР±СЂР°Р±РѕС‚Р°С‚СЊ Р·Р°РїРёСЃСЊ.', 'error');
+      setStatus(error?.message || 'Не удалось обработать запись.', 'error');
       resetRecordButton();
     });
   });
@@ -170,8 +188,8 @@ async function startRecording() {
   state.startedAt = Date.now();
   state.recorder.start();
   ui.record.setAttribute('aria-pressed', 'true');
-  ui.recordLabel.textContent = 'РћСЃС‚Р°РЅРѕРІРёС‚СЊ';
-  setStatus('РРґС‘С‚ Р·Р°РїРёСЃСЊ. РќР°Р¶РјРёС‚Рµ РµС‰С‘ СЂР°Р·, С‡С‚РѕР±С‹ РѕСЃС‚Р°РЅРѕРІРёС‚СЊ.');
+  ui.recordLabel.textContent = 'Остановить';
+  setStatus('Идёт запись. Нажмите ещё раз, чтобы остановить.');
   state.timerId = window.setInterval(() => {
     const seconds = (Date.now() - state.startedAt) / 1000;
     ui.timer.textContent = formatTime(seconds);
@@ -184,13 +202,13 @@ function stopRecording() {
   state.recorder.stop();
   state.stream?.getTracks().forEach((track) => track.stop());
   window.clearInterval(state.timerId);
-  ui.recordLabel.textContent = 'РћР±СЂР°Р±РѕС‚РєР°вЂ¦';
-  setStatus('РЎРѕР±РёСЂР°СЋ WAV Рё РѕС‚РїСЂР°РІР»СЏСЋ РІ MAS.');
+  ui.recordLabel.textContent = 'Обработка…';
+  setStatus('Собираю WAV и отправляю в MAS.');
 }
 
 function resetRecordButton() {
   ui.record.setAttribute('aria-pressed', 'false');
-  ui.recordLabel.textContent = 'Р—Р°РїРёСЃР°С‚СЊ';
+  ui.recordLabel.textContent = 'Записать';
   window.clearInterval(state.timerId);
   ui.timer.textContent = '00:00';
   state.recorder = null;
@@ -204,10 +222,10 @@ async function finishRecording() {
   resetRecordButton();
 
   if (seconds < 0.6 || !blob.size) {
-    setStatus('РЎР»РёС€РєРѕРј РєРѕСЂРѕС‚РєР°СЏ Р·Р°РїРёСЃСЊ.', 'error');
+    setStatus('Слишком короткая запись.', 'error');
     return;
   }
-  setStatus('Р Р°СЃС€РёС„СЂРѕРІС‹РІР°СЋвЂ¦');
+  setStatus('Расшифровываю…');
   const wav = await toWav(blob);
   await transcribe(wav, seconds);
 }
@@ -215,20 +233,24 @@ async function finishRecording() {
 /* ---------- WAV ---------- */
 
 /**
- * РџРµСЂРµРІРѕРґРёС‚ Р·Р°РїРёСЃСЊ Р±СЂР°СѓР·РµСЂР° РІ WAV PCM16 16 РєР“С†, РјРѕРЅРѕ.
- * MAS РЅРµ С‡РёС‚Р°РµС‚ WebM Рё MP4, РїРѕСЌС‚РѕРјСѓ РєРѕРЅРІРµСЂС‚Р°С†РёСЏ РѕР±СЏР·Р°С‚РµР»СЊРЅР°.
+ * Переводит запись браузера в WAV PCM16 16 кГц, моно.
+ * MAS не читает WebM и MP4, поэтому конвертация обязательна.
+ *
+ * Расшифровка идёт через OfflineAudioContext: он не требует жеста
+ * пользователя, а Safari не даёт создавать обычный AudioContext
+ * вне обработчика нажатия.
  */
 async function toWav(blob) {
   const buffer = await blob.arrayBuffer();
-  const context = new AudioContext();
+  const rate = 16000;
+  const decoder = new OfflineAudioContext(1, 1, rate);
   let decoded;
   try {
-    decoded = await context.decodeAudioData(buffer.slice(0));
+    decoded = await decoder.decodeAudioData(buffer.slice(0));
   } finally {
-    context.close().catch(() => {});
+    decoder.close?.();
   }
 
-  const rate = 16000;
   const frames = Math.max(1, Math.ceil(decoded.duration * rate));
   const offline = new OfflineAudioContext(1, frames, rate);
   const source = offline.createBufferSource();
@@ -271,12 +293,12 @@ function encodeWav(samples, sampleRate) {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-/* ---------- РћС‚РїСЂР°РІРєР° ---------- */
+/* ---------- Отправка ---------- */
 
 async function transcribe(blob, seconds) {
   const token = getToken();
   if (!token) {
-    setStatus('РќСѓР¶РµРЅ С‚РѕРєРµРЅ MAS.', 'error');
+    setStatus('Нужен токен MAS.', 'error');
     return;
   }
 
@@ -293,11 +315,11 @@ async function transcribe(blob, seconds) {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: form,
-      signal: AbortSignal.timeout(180000),
+      signal: timeoutSignal(180000),
     });
 
     if (response.status === 401) {
-      setStatus('MAS РѕС‚РєР»РѕРЅРёР» С‚РѕРєРµРЅ. РџСЂРѕРІРµСЂСЊС‚Рµ РЅР°СЃС‚СЂРѕР№РєРё.', 'error');
+      setStatus('MAS отклонил токен. Проверьте настройки.', 'error');
       return;
     }
     if (!response.ok) {
@@ -306,7 +328,7 @@ async function transcribe(blob, seconds) {
         const body = await response.json();
         if (body.detail) detail = body.detail;
       } catch {
-        /* С‚РµР»Рѕ РЅРµ JSON */
+        /* тело не JSON */
       }
       setStatus(`MAS: ${detail}`, 'error');
       return;
@@ -315,16 +337,16 @@ async function transcribe(blob, seconds) {
     const body = await response.json();
     const text = String(body.text || '').trim();
     if (!text) {
-      setStatus('Р РµС‡СЊ РЅРµ СЂР°СЃРїРѕР·РЅР°РЅР°. РџРѕРїСЂРѕР±СѓР№С‚Рµ Р±Р»РёР¶Рµ Рє РјРёРєСЂРѕС„РѕРЅСѓ.', 'error');
+      setStatus('Речь не распознана. Попробуйте ближе к микрофону.', 'error');
       return;
     }
     showResult(text);
     addHistory(text, seconds);
-    setStatus('Р“РѕС‚РѕРІРѕ.');
+    setStatus('Готово.');
   } catch (error) {
-    const timeout = error?.name === 'TimeoutError';
+    const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
     setStatus(
-      timeout ? 'MAS РЅРµ РѕС‚РІРµС‚РёР» Р·Р° 3 РјРёРЅСѓС‚С‹.' : 'РќРµ СѓРґР°Р»РѕСЃСЊ СЃРІСЏР·Р°С‚СЊСЃСЏ СЃ MAS.',
+      timeout ? 'MAS не ответил за 3 минуты.' : 'Не удалось связаться с MAS.',
       'error',
     );
   } finally {
@@ -343,23 +365,23 @@ ui.file.addEventListener('change', async () => {
   ui.file.value = '';
   if (!file) return;
   if (!getToken()) {
-    setStatus('РќСѓР¶РµРЅ С‚РѕРєРµРЅ MAS.', 'error');
+    setStatus('Нужен токен MAS.', 'error');
     return;
   }
   state.busy = true;
   ui.record.disabled = true;
-  setStatus(`РћС‚РїСЂР°РІР»СЏСЋ ${file.name}вЂ¦`);
+  setStatus(`Отправляю ${file.name}…`);
   try {
     await transcribe(file.type === 'audio/wav' ? file : await toWav(file), 0);
   } catch (error) {
-    setStatus(error?.message || 'РќРµ СѓРґР°Р»РѕСЃСЊ РїСЂРѕС‡РёС‚Р°С‚СЊ С„Р°Р№Р».', 'error');
+    setStatus(error?.message || 'Не удалось прочитать файл.', 'error');
   } finally {
     state.busy = false;
     ui.record.disabled = false;
   }
 });
 
-/* ---------- Р РµР·СѓР»СЊС‚Р°С‚ Рё РёСЃС‚РѕСЂРёСЏ ---------- */
+/* ---------- Результат и история ---------- */
 
 function showResult(text) {
   ui.result.textContent = text;
@@ -367,9 +389,9 @@ function showResult(text) {
   ui.copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(text);
-      setStatus('РўРµРєСЃС‚ СЃРєРѕРїРёСЂРѕРІР°РЅ.');
+      setStatus('Текст скопирован.');
     } catch {
-      setStatus('Р‘СЂР°СѓР·РµСЂ РЅРµ РґР°Р» РґРѕСЃС‚СѓРї Рє Р±СѓС„РµСЂСѓ РѕР±РјРµРЅР°.', 'error');
+      setStatus('Браузер не дал доступ к буферу обмена.', 'error');
     }
   };
 }
@@ -405,7 +427,7 @@ function renderHistory() {
     time.className = 'time';
     const date = new Date(item.at);
     time.textContent = `${date.toLocaleString('ru-RU')}${
-      item.seconds ? ` В· ${formatTime(item.seconds)}` : ''
+      item.seconds ? ` · ${formatTime(item.seconds)}` : ''
     }`;
     const text = document.createElement('p');
     text.textContent = item.text;
@@ -417,10 +439,10 @@ function renderHistory() {
 ui.clear.addEventListener('click', () => {
   localStorage.removeItem(HISTORY_KEY);
   renderHistory();
-  setStatus('РСЃС‚РѕСЂРёСЏ РѕС‡РёС‰РµРЅР°.');
+  setStatus('История очищена.');
 });
 
-/* ---------- Р—Р°РїСѓСЃРє ---------- */
+/* ---------- Запуск ---------- */
 
 ui.token.value = getToken();
 renderHistory();
@@ -428,15 +450,15 @@ renderHistory();
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch(() => {
-      /* РћС„Р»Р°Р№РЅ-СЂРµР¶РёРј РЅРµ РєСЂРёС‚РёС‡РµРЅ. */
+      /* Офлайн-режим не критичен. */
     });
   });
 }
 
-// РњРµС‚РєР° РґР»СЏ РїСЂРѕРІРµСЂРєРё РІ С‚РµСЃС‚Р°С…: СЃРєСЂРёРїС‚ РґРѕС€С‘Р» РґРѕ РєРѕРЅС†Р° Р±РµР· РѕС€РёР±РѕРє.
+// Метка для проверки в тестах: скрипт дошёл до конца без ошибок.
 window.__masReady = true;
 
-// Р”РёР°РіРЅРѕСЃС‚РёС‡РµСЃРєРёР№ РґРѕСЃС‚СѓРї Рє РєРѕРЅРІРµСЂС‚РµСЂСѓ: РЅСѓР¶РµРЅ РґР»СЏ РїСЂРѕРІРµСЂРєРё WAV Р±РµР· РјРёРєСЂРѕС„РѕРЅР°.
+// Диагностический доступ к конвертеру: нужен для проверки WAV без микрофона.
 if (new URLSearchParams(location.search).has('debug')) {
   window.__masDebug = { toWav, encodeWav };
 }

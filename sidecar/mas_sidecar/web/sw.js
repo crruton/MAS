@@ -1,6 +1,6 @@
 /* Офлайн-оболочка PWA. API не кэшируется: расшифровка всегда свежая. */
 
-const CACHE = 'mas-web-v2';
+const CACHE = 'mas-web-v3';
 const SHELL = [
   './',
   './index.html',
@@ -8,6 +8,9 @@ const SHELL = [
   './style.css',
   './manifest.webmanifest',
   './icon.svg',
+  './icon-180.png',
+  './icon-192.png',
+  './icon-512.png',
 ];
 
 self.addEventListener('install', (event) => {

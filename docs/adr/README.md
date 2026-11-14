@@ -30,3 +30,4 @@ ADR фиксируют решения, которые дорого менять:
 | [0012](0012-avtozapusk-i-model-v-pamyati.md) | Автозапуск MAS и модель в памяти | accepted | 2026-11-13 |
 | [0013](0013-razvertyvanie-sidecar-na-linux.md) | Развёртывание sidecar на Linux-сервере | accepted | 2026-11-14 |
 | [0014](0014-pwa-v-sidecar.md) | PWA-клиент внутри sidecar | accepted | 2026-11-14 |
+| [0015](0015-publichnyy-dostup-cherez-tailscale-funnel.md) | Публичный HTTPS через Tailscale Funnel | accepted | 2026-11-14 |

@@ -46,6 +46,20 @@ curl -H "Authorization: Bearer $(ssh avnosov@193.141.231.254 sudo cat /var/lib/m
 В MAI Code: «Адрес MAS» = `http://127.0.0.1:18765`, «Токен» = значение из
 `/var/lib/mas/api-token`.
 
+## Публичный адрес для телефона
+
+Без домена и без открытых портов — Tailscale Funnel:
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+sudo bash deploy/linux/enable-funnel.sh
+```
+
+Скрипт печатает адрес `https://<имя>.<tailnet>.ts.net/app/`. На iPhone
+откройте его в Safari, затем «Поделиться» → «На экран Домой». Токен:
+`sudo cat /var/lib/mas/api-token`.
+
 ## Файлы
 
 | Файл | Назначение |
@@ -53,4 +67,5 @@ curl -H "Authorization: Bearer $(ssh avnosov@193.141.231.254 sudo cat /var/lib/m
 | `install.sh` | установка и обновление |
 | `mas-sidecar.service` | unit systemd |
 | `mas.env.example` | настройки по умолчанию |
-| `Caddyfile.example` | публичный HTTPS, не обязателен |
+| `enable-funnel.sh` | публичный HTTPS через Tailscale Funnel |
+| `Caddyfile.example` | публичный HTTPS с доменом, не обязателен |

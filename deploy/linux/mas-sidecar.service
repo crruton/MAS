@@ -1,0 +1,37 @@
+[Unit]
+Description=MAS sidecar: local speech recognition API
+Documentation=https://github.com/avnosov/mas
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mas
+Group=mas
+EnvironmentFile=/etc/mas/mas.env
+WorkingDirectory=/opt/mas/app
+# Модуль запускается без установки пакета: исходники лежат целиком.
+ExecStart=/opt/mas/venv/bin/python -m mas_sidecar.server
+Restart=on-failure
+RestartSec=5
+# Остановка по SIGINT даёт uvicorn закрыть соединения.
+KillSignal=SIGINT
+TimeoutStopSec=20
+# Прогрев модели и первая расшифровка требуют времени, но не бесконечности.
+TimeoutStartSec=120
+
+# Ограничения. Sidecar не пишет вне каталога данных.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+ReadWritePaths=/var/lib/mas
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+# Одна длинная запись держит несколько файловых дескрипторов.
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

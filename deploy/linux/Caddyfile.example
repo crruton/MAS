@@ -1,0 +1,35 @@
+# Публичный HTTPS для MAS sidecar. Не обязателен.
+#
+# По умолчанию доступ идёт через SSH-туннель, и этот файл не нужен.
+# Вариант ниже нужен, если сервер должен отвечать по доменному имени.
+#
+# Установка:
+#   sudo apt install caddy
+#   caddy hash-password --plaintext 'длинный-пароль'   # получить хеш
+#   sudo cp Caddyfile.example /etc/caddy/Caddyfile     # заменить домен и хеш
+#   sudo systemctl reload caddy
+#
+# Важно: интерфейс (/recordings) не проверяет токен, поэтому закрыт basic_auth.
+# Пути API (/api/v1, /v1, /ws) защищены Bearer-токеном самого sidecar.
+# Клиент API должен слать только Bearer. Интерфейс в браузере — пароль и cookie.
+
+mas.example.com {
+	encode zstd gzip
+
+	@ui not path /api/v1/* /v1/* /ws/*
+	basic_auth @ui {
+		admin $2a$14$REPLACE_WITH_HASH_FROM_CADDY_HASH_PASSWORD
+	}
+
+	reverse_proxy 127.0.0.1:8765 {
+		# Длинная расшифровка не должна обрываться прокси.
+		transport http {
+			read_timeout 600s
+			write_timeout 600s
+		}
+	}
+
+	log {
+		output file /var/log/caddy/mas.log
+	}
+}

@@ -10,6 +10,13 @@
 
 ### Added
 
+- Комплект развёртывания sidecar на Ubuntu: `deploy/linux/`. Скрипт
+  `install.sh` ставит Python-зависимости, создаёт пользователя `mas`,
+  настройки в `/etc/mas/mas.env` и службу `mas-sidecar` в systemd. Порт
+  остаётся на `127.0.0.1`, доступ — через SSH-туннель.
+- Страница `docs/deploy-linux.md` и ADR 0013: что переносится на сервер,
+  настройки, проверка, ограничения. Проверено в контейнере Ubuntu 24.04:
+  прогрев GigaAM и расшифровка WAV. Служба systemd и целевая ВМ не проверены.
 - Публичный HTTP API на `127.0.0.1:8765`: `/api/v1/health`, `/api/v1/models`,
   `/v1/models`, `/api/v1/transcribe`, `/v1/audio/transcriptions`.
 - Bearer-токен в `%APPDATA%\MAS\data\api-token`. Файл создаётся при первом запуске,

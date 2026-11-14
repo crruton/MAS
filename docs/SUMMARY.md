@@ -16,6 +16,10 @@
 - [Публичный API](API.md) — HTTP, WebSocket и AudioSocket
 - [SIP-телефония](SIP-INTEGRATION.md) — Mango, Asterisk и AudioSocket
 
+## Эксплуатация
+
+- [Развёртывание на Linux](deploy-linux.md) — systemd, токен, туннель
+
 ## Процесс
 
 - [ADR — решения](adr/README.md)

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f1117" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="MAS" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; manifest-src 'self'; worker-src 'self'"
+    />
+    <title>MAS — запись и расшифровка</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="icon.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <header class="header">
+        <h1>MAS</h1>
+        <button id="settings-toggle" class="ghost" type="button" aria-expanded="false">
+          Настройки
+        </button>
+      </header>
+
+      <section id="settings" class="card hidden" aria-label="Настройки">
+        <label class="field">
+          <span>Токен API</span>
+          <input id="token" type="password" autocomplete="off" spellcheck="false"
+            placeholder="из api-token" />
+        </label>
+        <div class="row">
+          <button id="save-token" class="btn" type="button">Сохранить токен</button>
+          <button id="check" class="btn ghost" type="button">Проверить связь</button>
+        </div>
+        <p id="health" class="hint" role="status"></p>
+        <p class="hint">
+          Токен хранится только в этом браузере. Адрес — тот, с которого открыта
+          страница: sidecar отдаёт её сам.
+        </p>
+      </section>
+
+      <section class="card record-card">
+        <button id="record" class="record" type="button" aria-pressed="false">
+          <span class="record-dot" aria-hidden="true"></span>
+          <span id="record-label">Записать</span>
+        </button>
+        <p id="timer" class="timer">00:00</p>
+        <p id="status" class="hint" role="status">Готово к записи</p>
+        <label class="field file-field">
+          <span>Или отправить файл WAV</span>
+          <input id="file" type="file" accept="audio/wav,audio/x-wav,audio/*" />
+        </label>
+      </section>
+
+      <section class="card hidden" id="result-card" aria-live="polite">
+        <div class="row space">
+          <h2>Расшифровка</h2>
+          <button id="copy" class="btn ghost" type="button">Копировать</button>
+        </div>
+        <p id="result" class="result"></p>
+      </section>
+
+      <section class="card">
+        <div class="row space">
+          <h2>История</h2>
+          <button id="clear" class="btn ghost" type="button">Очистить</button>
+        </div>
+        <ul id="history" class="history"></ul>
+        <p id="history-empty" class="hint">Пока пусто.</p>
+      </section>
+
+      <footer class="footer">
+        <p class="hint">
+          Запись идёт только по нажатию. Индикатор виден всё время записи.
+          На iPhone экран не блокируйте: система останавливает запись.
+        </p>
+      </footer>
+    </main>
+  </body>
+</html>

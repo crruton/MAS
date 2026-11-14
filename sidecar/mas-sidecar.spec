@@ -12,7 +12,10 @@
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-datas = [("mas_sidecar/prompts/meeting_default.md", "mas_sidecar/prompts")]
+datas = [
+    ("mas_sidecar/prompts/meeting_default.md", "mas_sidecar/prompts"),
+    ("mas_sidecar/web", "mas_sidecar/web"),
+]
 binaries = []
 hiddenimports = []
 

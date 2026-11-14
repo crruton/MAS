@@ -33,6 +33,7 @@ AudioSocket (TCP, отдельный порт):
 
 from __future__ import annotations
 
+import mimetypes
 import os
 import socket
 import threading
@@ -42,7 +43,8 @@ from urllib.parse import quote
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import PROTOCOL_VERSION, __version__
@@ -62,6 +64,9 @@ from .store import AudioInfo, ChannelWriter, Recording, Store, iter_audio_blocks
 from .types import AsrResult, AsrSegment, merge_channels
 
 SAMPLE_RATE = 48000
+# PWA-клиент лежит внутри пакета, поэтому путь работает и в собранной версии.
+WEB_DIR = Path(__file__).resolve().parent / "web"
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 # Один блок расшифровки: 5 минут. В памяти живёт около 58 МБ звука.
 BLOCK_SECONDS = 300.0
 # Запас вперёд, чтобы модель видела конец фразы на границе блоков.
@@ -529,6 +534,15 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             status_code=500,
             content={"detail": f"Внутренняя ошибка: {error}"},
         )
+
+    # PWA-клиент отдаётся с того же адреса, что и API. Так нет CORS,
+    # а телефону нужен один адрес. Папки может не быть в урезанной сборке.
+    if WEB_DIR.is_dir():
+        app.mount("/app", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
+
+        @app.get("/", include_in_schema=False)
+        def web_root() -> RedirectResponse:
+            return RedirectResponse(url="/app/")
 
     return app
 

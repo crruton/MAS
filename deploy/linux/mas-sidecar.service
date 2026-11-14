@@ -1,6 +1,6 @@
 [Unit]
 Description=MAS sidecar: local speech recognition API
-Documentation=https://github.com/avnosov/mas
+Documentation=https://github.com/crruton/MAS
 After=network-online.target
 Wants=network-online.target
 

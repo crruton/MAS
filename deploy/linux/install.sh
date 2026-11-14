@@ -85,6 +85,8 @@ tar -C "${SRC_DIR}/sidecar" \
   --exclude='__pycache__' --exclude='*.pyc' --exclude='.venv' \
   --exclude='dist' --exclude='build' --exclude='.pytest_cache' \
   -cf - . | tar -C "${APP_DIR}" -xf -
+# Архив мог прийти из Windows с правами 777. Службе нужны только чтение и запуск.
+chmod -R u=rwX,go=rX "${APP_DIR}"
 
 # --- Зависимости ------------------------------------------------------------
 
@@ -142,6 +144,13 @@ if [[ ${READY} -ne 1 ]]; then
   exit 1
 fi
 log "Sidecar отвечает"
+
+# Модель грузится в фоне после открытия порта. Проверяем, успела ли.
+if journalctl -u "${SERVICE}" --no-pager 2>/dev/null | grep -q 'MODEL='; then
+  log "Модель загружена"
+else
+  log "Модель ещё прогревается. Это нормально: первый запуск скачивает 215 МБ."
+fi
 
 cat <<EOF
 

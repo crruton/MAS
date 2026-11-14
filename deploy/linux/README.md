@@ -30,16 +30,21 @@ sudo curl -H "Authorization: Bearer $(sudo cat /var/lib/mas/api-token)" \
 
 ## Доступ с ноутбука
 
+Локальный MAS занимает порт 8765, поэтому туннель берёт 18765.
+
 ```bash
-ssh -N -L 8765:127.0.0.1:8765 avnosov@193.141.231.254
+ssh -N -L 18765:127.0.0.1:8765 avnosov@193.141.231.254
 ```
 
 Второй терминал:
 
 ```bash
 curl -H "Authorization: Bearer $(ssh avnosov@193.141.231.254 sudo cat /var/lib/mas/api-token)" \
-  http://127.0.0.1:8765/api/v1/health
+  http://127.0.0.1:18765/api/v1/health
 ```
+
+В MAI Code: «Адрес MAS» = `http://127.0.0.1:18765`, «Токен» = значение из
+`/var/lib/mas/api-token`.
 
 ## Файлы
 

@@ -101,6 +101,8 @@
 - Страница PWA: совместимость с iOS. Свой таймаут вместо `AbortSignal.timeout`
   (нет в iOS 15), простые ограничения `getUserMedia`, расшифровка через
   `OfflineAudioContext`, PNG-значки для `apple-touch-icon`.
+- Страница PWA: если браузер не умеет Web Audio, показывается понятное
+  сообщение вместо исключения.
 
 ### Security
 

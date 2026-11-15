@@ -82,6 +82,21 @@ function timeoutSignal(ms) {
   return controller.signal;
 }
 
+/**
+ * Проверяет, что браузер умеет переводить запись в WAV.
+ * Без Web Audio конвертация невозможна, и лучше сказать это сразу,
+ * чем показать непонятную ошибку после записи.
+ */
+function audioSupportError() {
+  if (typeof OfflineAudioContext === 'undefined') {
+    return 'Браузер не умеет переводить звук в WAV. Обновите браузер.';
+  }
+  if (typeof MediaRecorder === 'undefined') {
+    return 'Браузер не умеет записывать звук.';
+  }
+  return '';
+}
+
 /* ---------- Токен и связь ---------- */
 
 ui.settingsToggle.addEventListener('click', () => {
@@ -149,7 +164,12 @@ async function startRecording() {
     setStatus('Нужен токен MAS. Откройте настройки.', 'error');
     return;
   }
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+  const supportError = audioSupportError();
+  if (supportError) {
+    setStatus(supportError, 'error');
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
     setStatus('Браузер не умеет записывать звук.', 'error');
     return;
   }
@@ -368,11 +388,19 @@ ui.file.addEventListener('change', async () => {
     setStatus('Нужен токен MAS.', 'error');
     return;
   }
+  const isWav = file.type === 'audio/wav' || file.name.toLowerCase().endsWith('.wav');
+  if (!isWav) {
+    const supportError = audioSupportError();
+    if (supportError) {
+      setStatus(supportError, 'error');
+      return;
+    }
+  }
   state.busy = true;
   ui.record.disabled = true;
   setStatus(`Отправляю ${file.name}…`);
   try {
-    await transcribe(file.type === 'audio/wav' ? file : await toWav(file), 0);
+    await transcribe(isWav ? file : await toWav(file), 0);
   } catch (error) {
     setStatus(error?.message || 'Не удалось прочитать файл.', 'error');
   } finally {

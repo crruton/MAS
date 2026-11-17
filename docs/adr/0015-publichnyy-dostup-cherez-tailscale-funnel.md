@@ -55,3 +55,5 @@ PWA требует защищённый контекст: без HTTPS Safari н
 - `docs/MOBILE.md`
 - `deploy/linux/enable-funnel.sh`
 - ADR [0013](0013-razvertyvanie-sidecar-na-linux.md)
+
+> Обновление 2026-11-17: пункт 3 заменён [ADR 0016](0016-dostup-po-klyuchu-i-proverka-host.md). Все данные теперь закрыты ключом, имя Funnel входит в `MAS_ALLOWED_HOSTS`.

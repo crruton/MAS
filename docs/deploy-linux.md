@@ -265,3 +265,18 @@ sudo systemctl start mas-sidecar
 - [Публичный API](API.md)
 - [Архитектура](ARCHITECTURE.md)
 - [ADR 0013](adr/0013-razvertyvanie-sidecar-na-linux.md)
+
+## Доступ с версии 0.3.0
+
+С версии 0.3.0 все данные закрыты ключом, а запрос с чужим именем сервера
+получает `421` (ADR 0016). При публикации через Funnel или Caddy добавьте
+публичное имя в `/etc/mas/mas.env`:
+
+```bash
+MAS_ALLOWED_HOSTS=mas.example.ts.net
+MAS_PUBLIC_URL=https://mas.example.ts.net
+```
+
+`enable-funnel.sh` делает это сам. После правки:
+`sudo systemctl restart mas-sidecar`. Интеграции и телефония —
+[API v2](API-V2.md) и [телефония](TELEPHONY.md).

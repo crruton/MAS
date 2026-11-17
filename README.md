@@ -7,7 +7,10 @@ intelligence**.
 колонок, расшифровывает речь, разделяет говорящих, собирает заметки, хранит
 встречи и экспортирует их в Markdown.
 
-Версия 0.2.0. MVP собран. Установщик Windows готов.
+Версия 0.3.0 в разработке (ветка `dev`): интеграционный API v2, телефония,
+вебхуки, новый интерфейс в стиле MAI. Выпуск 0.2.0 — MVP с установщиком Windows.
+
+![Окно MAS](docs/review/assets/after-desktop-detail.png)
 
 ## Зачем
 
@@ -35,7 +38,11 @@ Granola не работает в России: `api.granola.ai` отдаёт HTT
 | Автоэкспорт в папку на рабочем столе | Работает |
 | Трей и хоткей `Ctrl+Alt+R` | Работает |
 | Установщик без Python | Собран |
-| Живой текст во время записи | Не реализован |
+| Интеграционный API v2: записи, события, вебхуки, ключи | Работает, 0.3.0 |
+| Звонки: Asterisk, облачные АТС, две ноги | Работает в тестах; с живой АТС не проверено |
+| Очередь заданий и восстановление после сбоя | Работает, 0.3.0 |
+| Запись с телефона как встреча | Работает, 0.3.0 |
+| Живой текст во время записи | Только в API (WebSocket); в окне не реализован |
 
 ## Установка
 
@@ -109,6 +116,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 | `MAS_ASR_KEEPALIVE_S` | простой модели в секундах, по умолчанию `120`; `never` — не выгружать |
 | `MAS_ASR_PRELOAD` | `1` — загрузить модель сразу после открытия порта |
 | `MAS_DATA_DIR` | папка данных |
+| `MAS_ALLOWED_HOSTS` | дополнительные имена сервера через запятую (Funnel, Caddy) |
+| `MAS_FETCH_ALLOW` | хосты, с которых MAS скачивает записи по ссылке |
+
+Все переменные API v2 — в [API-V2.md](docs/API-V2.md#переменные-окружения).
 
 В окне настроек есть два флага. «Запускать MAS при входе в Windows» убирает
 холодный старт. «Держать модель загруженной» убирает паузу перед первой фразой.
@@ -121,10 +132,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1
 ```powershell
 python -m pytest sidecar/tests -q
 npm.cmd run docs:check
+npm.cmd run api:schema
 node --check renderer/renderer.js
 ```
 
+Снимки интерфейса без Electron (нужен Playwright): `npm.cmd run ui:shots`.
+
 ## Документация
+
+- [Руководство пользователя](docs/user-guide/README.md)
+- [Интеграционный API v2](docs/API-V2.md) и [телефония](docs/TELEPHONY.md)
+- [Бэклог](docs/BACKLOG.md)
 
 - [Документация](docs/README.md)
 - [Архитектура](docs/ARCHITECTURE.md)

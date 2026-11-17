@@ -22,6 +22,15 @@ sudo bash deploy/linux/install.sh
 ## Проверка
 
 ```bash
+sudo bash deploy/linux/verify.sh
+```
+
+Скрипт печатает OK, WARN и FAIL: служба, права, токен, `/health`, модель,
+`/app/`, Funnel, диск и память. Код возврата 1, если есть FAIL.
+
+По отдельности:
+
+```bash
 sudo systemctl status mas-sidecar
 sudo journalctl -u mas-sidecar -n 50 --no-pager
 sudo curl -H "Authorization: Bearer $(sudo cat /var/lib/mas/api-token)" \
@@ -65,6 +74,7 @@ sudo bash deploy/linux/enable-funnel.sh
 | Файл | Назначение |
 |---|---|
 | `install.sh` | установка и обновление |
+| `verify.sh` | проверка установки без изменений |
 | `mas-sidecar.service` | unit systemd |
 | `mas.env.example` | настройки по умолчанию |
 | `enable-funnel.sh` | публичный HTTPS через Tailscale Funnel |

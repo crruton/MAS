@@ -1,0 +1,11 @@
+# Свежий клон на Windows не должен ломать скрипты для Linux.
+*.sh text eol=lf
+*.service text eol=lf
+*.desktop text eol=lf
+*.ps1 text eol=crlf
+
+# Двоичные файлы не трогаем.
+*.png binary
+*.ico binary
+*.wav binary
+*.db binary

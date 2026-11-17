@@ -109,6 +109,17 @@ sudo bash deploy/linux/install.sh
 
 ## Проверка
 
+Одна команда проверяет всё сразу и печатает OK, WARN или FAIL по каждому
+пункту: служба, права, токен, `/health`, модель, страница `/app/`, Funnel,
+диск и память. Скрипт ничего не меняет и завершается с кодом 1, если есть
+хотя бы один FAIL.
+
+```bash
+sudo bash deploy/linux/verify.sh
+```
+
+Дальше — те же проверки по отдельности:
+
 ```bash
 sudo systemctl status mas-sidecar
 sudo journalctl -u mas-sidecar -n 50 --no-pager

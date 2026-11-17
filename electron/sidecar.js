@@ -16,7 +16,8 @@ const fs = require('node:fs');
  */
 
 const START_TIMEOUT_MS = 30000;
-const EXPECTED_PROTOCOL = 2;
+// Протокол 3: внутренние эндпоинты требуют главный токен (ADR 0016).
+const EXPECTED_PROTOCOL = 3;
 
 class Sidecar {
   constructor(options = {}) {

@@ -1,0 +1,22 @@
+; MAS: запись звонков Asterisk и отправка в MAS после разговора.
+; Рецепт A из docs/TELEPHONY.md. Подключите файл в extensions.conf:
+;   #include extensions-mas.conf
+; и вызывайте подпрограмму из своего контекста перед Dial():
+;   same => n,Gosub(mas-record,s,1(inbound,${CALLERID(num)},${EXTEN}))
+;
+; MixMonitor пишет две ноги в разные файлы:
+;   r() — что слышит Asterisk от канала (клиент на входящем звонке),
+;   t() — что Asterisk отправляет в канал (оператор).
+; После звонка mas-upload.sh отправляет файлы в MAS как каналы system и mic.
+
+[mas-record]
+exten => s,1,NoOp(MAS: запись звонка ${UNIQUEID})
+ same => n,Set(MAS_DIR=/var/spool/asterisk/mas)
+ same => n,Set(MAS_BASE=${MAS_DIR}/${UNIQUEID})
+ same => n,Set(MAS_DIRECTION=${ARG1})
+ same => n,Set(MAS_FROM=${ARG2})
+ same => n,Set(MAS_TO=${ARG3})
+ ; Согласие: клиент слышит предупреждение о записи (AGENTS.md).
+ same => n,Playback(custom/call-recorded)
+ same => n,MixMonitor(${MAS_BASE}.wav,r(${MAS_BASE}-client.wav)t(${MAS_BASE}-operator.wav),/usr/local/bin/mas-upload.sh ${UNIQUEID} ${MAS_DIRECTION} ${MAS_FROM} ${MAS_TO})
+ same => n,Return()

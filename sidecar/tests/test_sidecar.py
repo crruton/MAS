@@ -253,7 +253,7 @@ def test_health(client):
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert body["protocol"] == 2
+    assert body["protocol"] == 3
 
 
 def test_models_endpoint_lists_both_kinds(client):

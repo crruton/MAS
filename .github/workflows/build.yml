@@ -2,13 +2,49 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 jobs:
+  # Быстрая проверка на Linux: тесты sidecar без моделей, синтаксис JS, документы.
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install light Python dependencies
+        run: python -m pip install fastapi==0.115.6 uvicorn==0.34.0 httpx==0.28.1 truststore==0.10.5 numpy==2.2.1 python-multipart==0.0.20 pytest==8.3.4
+
+      - name: Run sidecar tests
+        run: python -m pytest sidecar/tests -q
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check electron/main.js
+          node --check electron/sidecar.js
+          node --check electron/preload.cjs
+          node --check renderer/renderer.js
+          node --check sidecar/mas_sidecar/web/app.js
+
+      - name: Check documentation
+        run: node scripts/check-docs.mjs
+
+      - name: Check OpenAPI schema is current
+        run: |
+          python scripts/export-openapi.py
+          git diff --exit-code docs/openapi-v2.json
+
   test:
     runs-on: windows-latest
     steps:

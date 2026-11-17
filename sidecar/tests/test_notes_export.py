@@ -372,7 +372,7 @@ def _fake_provider(segments_by_channel=None):
 def test_config_reports_protocol_and_no_secrets(client, monkeypatch):
     monkeypatch.setenv("MAS_LLM_API_KEY", "super-secret")
     body = client.get("/config").json()
-    assert body["protocol"] == 2
+    assert body["protocol"] == 3
     assert body["llm"]["configured"] is True
     assert body["llm"]["key_source"] == "MAS_LLM_API_KEY"
     assert "super-secret" not in str(body)

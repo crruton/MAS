@@ -1,6 +1,6 @@
 {
   "name": "mas",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "MAS — My automated speechkit. Local meeting recorder, transcriber and note taker",
   "license": "MIT",
@@ -15,6 +15,8 @@
     "spike": "electron . --auto-test",
     "analyze": "node scripts/analyze-sync.mjs",
     "docs:check": "node scripts/check-docs.mjs",
+    "api:schema": "python scripts/export-openapi.py",
+    "ui:shots": "node scripts/ui-preview/shoot.mjs --out shots",
     "sidecar": "python -m mas_sidecar.server",
     "sidecar:install": "python -m pip install -r sidecar/requirements-dev.txt",
     "sidecar:test": "python -m pytest sidecar/tests -q",

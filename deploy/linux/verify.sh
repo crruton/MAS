@@ -75,7 +75,8 @@ fi
 head2 "HTTP"
 
 if command -v curl >/dev/null 2>&1; then
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${BASE}/api/v1/health" || echo 000)"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${BASE}/api/v1/health" 2>/dev/null)"
+  code="${code:-000}"
   if [[ "$code" == "401" || "$code" == "200" ]]; then
     ok "/api/v1/health отвечает ($code)"
   else
@@ -95,17 +96,20 @@ if command -v curl >/dev/null 2>&1; then
     elif [[ "$body" == *'"model_loaded":null'* ]]; then
       warn "модель ещё грузится (model_loaded: null)"
     fi
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${BASE}/api/v1/models" -H "Authorization: Bearer ${token}" || echo 000)"
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${BASE}/api/v1/models" -H "Authorization: Bearer ${token}" 2>/dev/null)"
+    code="${code:-000}"
     [[ "$code" == "200" ]] && ok "/api/v1/models отвечает" || bad "/api/v1/models: код ${code}"
   fi
 
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${BASE}/app/" || echo 000)"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${BASE}/app/" 2>/dev/null)"
+  code="${code:-000}"
   [[ "$code" == "200" ]] && ok "страница PWA /app/ отвечает" || bad "страница PWA: код ${code}"
 
   type="$(curl -s -o /dev/null -w '%{content_type}' --max-time 5 "${BASE}/app/manifest.webmanifest" || true)"
   [[ "$type" == application/manifest+json* ]] && ok "manifest: $type" || warn "manifest: ${type:-нет ответа}"
 
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${BASE}/app/icon-180.png" || echo 000)"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${BASE}/app/icon-180.png" 2>/dev/null)"
+  code="${code:-000}"
   [[ "$code" == "200" ]] && ok "значок для iPhone отдаётся" || warn "значок icon-180.png: код ${code}"
 else
   warn "curl не найден: HTTP не проверялся"

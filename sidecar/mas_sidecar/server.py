@@ -19,7 +19,13 @@ PORT=<n>, чтобы оболочка его прочитала.
   DELETE /recordings/{id}            удалить
   GET  /search?q=                    поиск по расшифровкам
 
-Публичный API (нужен Bearer-токен, файл ``api-token`` в каталоге данных):
+Все эндпоинты, кроме /health и статики /app/, требуют ключ (ADR 0016).
+Внутренние эндпоинты оболочки требуют право admin: оболочка передаёт главный
+токен из файла ``api-token``.
+
+Интеграционный API v2 — /api/v2, см. api_v2.py и docs/API-V2.md.
+
+Публичный API v1 (право transcribe):
   GET  /api/v1/health                состояние и возможности
   GET  /api/v1/models                каталог моделей
   GET  /v1/models                    каталог в формате OpenAI
@@ -33,24 +39,31 @@ AudioSocket (TCP, отдельный порт):
 
 from __future__ import annotations
 
+import logging
 import mimetypes
 import os
 import socket
 import threading
 import time
+import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import PROTOCOL_VERSION, __version__
 from .api import ProviderPool, build_router, keepalive_seconds, load_or_create_token
+from .api_v2 import build_v2_router, install_problem_handlers, problem_response
 from .audiosocket import AudioSocketServer, env_enabled as audiosocket_enabled, env_port as audiosocket_port
-from .export import safe_filename, to_markdown, write_export
+from .auth import allowed_hosts, host_allowed, is_public, require
+from .calls import CallManager
+from .events import EventBus
+from .export import safe_filename, to_markdown
 from .models import (
     DEFAULT_MODEL_ID,
     availability as _availability,
@@ -58,27 +71,23 @@ from .models import (
     list_models,
     model_to_dict,
 )
-from .notes import LLMConfig, NoteError, generate_note
-from .providers import AsrError, create_provider
-from .store import AudioInfo, ChannelWriter, Recording, Store, iter_audio_blocks
-from .types import AsrResult, AsrSegment, merge_channels
+from .notes import LLMConfig
+from .processing import Processor, segments_as_dicts
+from .store import Store
+from .webhooks import WebhookDispatcher
+
+logger = logging.getLogger("mas")
 
 SAMPLE_RATE = 48000
 # PWA-клиент лежит внутри пакета, поэтому путь работает и в собранной версии.
 WEB_DIR = Path(__file__).resolve().parent / "web"
 mimetypes.add_type("application/manifest+json", ".webmanifest")
-# Один блок расшифровки: 5 минут. В памяти живёт около 58 МБ звука.
-BLOCK_SECONDS = 300.0
-# Запас вперёд, чтобы модель видела конец фразы на границе блоков.
-BLOCK_OVERLAP_SECONDS = 2.0
-# Канал тише -55 dBFS и длиннее 5 с не отправляем в модель.
-SILENCE_DBFS = -55.0
-SILENCE_MIN_SECONDS = 5.0
 
 
 class CreateRecording(BaseModel):
-    title: str = ""
+    title: str = Field(default="", max_length=200)
     model_id: str = DEFAULT_MODEL_ID
+    source: str = Field(default="desktop", pattern="^(desktop|mobile|api|telephony)$")
 
 
 class RenameRecording(BaseModel):
@@ -89,179 +98,86 @@ class RetranscribeRequest(BaseModel):
     model_id: str | None = None
 
 
-def _segments_as_dicts(segments: list[AsrSegment]) -> list[dict]:
-    return [
-        {
-            "channel": segment.channel,
-            "start": segment.start,
-            "end": segment.end,
-            "text": segment.text,
-            "language": segment.language,
-            "probability": segment.probability,
-        }
-        for segment in segments
-    ]
-
-
-def create_app(data_dir: Path | None = None) -> FastAPI:
+def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> FastAPI:
     base = data_dir or Path(os.environ.get("MAS_DATA_DIR", Path.home() / ".mas"))
     store = Store(base / "mas.db", base / "audio")
+    bus = EventBus(store)
+    dispatcher = WebhookDispatcher(store)
+    bus.attach_dispatcher(dispatcher)
+    # Модель нельзя безопасно использовать из двух потоков.
+    transcribe_lock = threading.Lock()
+    processor = Processor(store, bus, transcribe_lock)
 
-    app = FastAPI(title="MAS sidecar", version=__version__)
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # Восстановление после сбоя: задания и прерванные записи (REL-4).
+        summary = processor.recover(open_recordings=set(app.state.writers))
+        if any(summary.values()):
+            print(f"MAS recovery: {summary}", flush=True)
+        if app.state.start_workers:
+            processor.start()
+            dispatcher.start()
+        try:
+            yield
+        finally:
+            processor.stop()
+            dispatcher.stop()
+
+    app = FastAPI(title="MAS sidecar", version=__version__, lifespan=lifespan)
     app.state.store = store
+    app.state.bus = bus
+    app.state.processor = processor
+    app.state.dispatcher = dispatcher
+    app.state.start_workers = start_workers
+    app.state.allowed_hosts = allowed_hosts()
     # Открытые писатели каналов: recording_id -> channel -> ChannelWriter.
     # Звук сразу идёт на диск, в памяти остаются только счётчики.
     app.state.writers = {}
     app.state.lock = threading.Lock()
-    # Модель faster-whisper нельзя безопасно использовать из двух потоков.
-    app.state.transcribe_lock = threading.Lock()
-    # Публичный API: токен создаётся один раз и лежит в каталоге данных.
+    app.state.transcribe_lock = transcribe_lock
+    # Главный токен создаётся один раз и лежит в каталоге данных.
     app.state.api_token = load_or_create_token(base)
     app.state.pool = ProviderPool(keepalive_seconds())
     # AudioSocket поднимает main(): в тестах TCP-сервер не нужен.
     app.state.audiosocket = None
+    app.state.calls = CallManager(store, bus, processor, app)
+
+    @app.middleware("http")
+    async def guard_host(request: Request, call_next):
+        # Защита от DNS rebinding (SEC-2): чужой Host не доходит до данных.
+        if not host_allowed(request.headers.get("host"), app.state.allowed_hosts):
+            return problem_response(421, "misdirected", "Имя сервера не разрешено. Добавьте его в MAS_ALLOWED_HOSTS.")
+        return await call_next(request)
+
+    admin = [Depends(require("admin"))]
 
     app.include_router(build_router())
+    app.include_router(build_v2_router())
+    install_problem_handlers(app)
 
-    def _is_silent(info: AudioInfo) -> bool:
-        """Тихий канал не тратит время модели."""
-        return info.duration >= SILENCE_MIN_SECONDS and info.rms_dbfs <= SILENCE_DBFS
-
-    def _transcribe_channel(provider, channel: str, info: AudioInfo) -> AsrResult:
-        """Расшифровывает канал блоками, чтобы не держать звук в памяти."""
-        started = time.monotonic()
-        segments: list[AsrSegment] = []
-        language: str | None = None
-        for block in iter_audio_blocks(
-            info.path,
-            block_seconds=BLOCK_SECONDS,
-            overlap_seconds=BLOCK_OVERLAP_SECONDS,
-        ):
-            result = provider.transcribe(block.samples, info.sample_rate, channel)
-            if language is None and result.language:
-                language = result.language
-            for segment in result.segments:
-                start = block.offset + segment.start
-                # Блок отвечает только за свой отрезок. Запас вперёд
-                # принимает следующий блок, поэтому повторов нет.
-                if start < block.keep_from or start >= block.keep_to:
-                    continue
-                segment.start = start
-                segment.end = min(block.offset + segment.end, info.duration)
-                segments.append(segment)
-        return AsrResult(
-            channel=channel,
-            segments=segments,
-            language=language,
-            model_id=getattr(provider, "model_id", ""),
-            elapsed=time.monotonic() - started,
-        )
-
-    def _transcribe(
-        recording: Recording,
-        model_id: str,
-        audio: dict[str, AudioInfo],
-    ) -> list[AsrSegment]:
-        """Расшифровывает каналы и сохраняет сегменты. Бросает AsrError."""
-        spec = get_model(model_id)
-        available, reason = _availability(spec)
-        if not available:
-            raise AsrError(reason or f"Модель {model_id} недоступна")
-
-        store.set_status(recording.id, "transcribing")
-        # Тихий канал не отправляем в модель: это экономит время и память.
-        targets = [
-            (name, info)
-            for name, info in audio.items()
-            if info.samples > 0 and not _is_silent(info)
-        ]
-        if not targets:
-            store.replace_segments(recording.id, [])
-            return []
-
-        # Провайдер создаём только когда есть что расшифровывать.
-        provider = create_provider(
-            spec,
-            api_key=os.environ.get(spec.key_env) if spec.key_env else None,
-            base_url=os.environ.get("MAS_ASR_BASE_URL"),
-            api_model=os.environ.get("MAS_ASR_MODEL"),
-        )
-        results = []
-        try:
-            for name, info in targets:
-                results.append(_transcribe_channel(provider, name, info))
-        finally:
-            # Освобождаем модель сразу после задания: память нужна Docker и WSL.
-            release = getattr(provider, "release", None)
-            if callable(release):
-                release()
-        merged = merge_channels(results)
-        store.replace_segments(recording.id, merged)
-        return merged
-
-    def _export(recording: Recording) -> str | None:
-        """Пишет Markdown в папку автоэкспорта. Ошибка не ломает запись."""
-        export_dir = os.environ.get("MAS_EXPORT_DIR")
-        if not export_dir:
-            return None
-        try:
-            path = write_export(
-                recording,
-                store.get_segments(recording.id),
-                store.get_note(recording.id),
-                export_dir,
-            )
-        except OSError as error:
-            print(f"MAS export error: {error}", flush=True)
-            return None
-        return str(path)
-
-    def _auto_note(recording: Recording, segments: list[dict]) -> tuple[str | None, str | None]:
-        """Пробует собрать заметки. Ошибка не ломает расшифровку."""
-        config = LLMConfig.from_env()
-        if not config.configured or not segments:
-            return None, None
-        try:
-            markdown = generate_note(segments, recording.title, config=config)
-        except NoteError as error:
-            return None, str(error)
-        store.save_note(recording.id, markdown)
-        return markdown, None
-
-    def _process_recording(recording_id: str, model_id: str, audio: dict[str, AudioInfo]) -> None:
-        """Фоновое задание: расшифровка, заметки и автоэкспорт.
-
-        Запись уже сохранена в базе и в WAV. Поэтому сбой задания не теряет
-        аудио: статус становится ``failed``, файл остаётся на диске.
-        """
-        recording = store.get_recording(recording_id)
-        if recording is None:
-            return
-        try:
-            with app.state.transcribe_lock:
-                merged = _transcribe(recording, model_id, audio)
-        except (AsrError, KeyError) as error:
-            store.set_status(recording_id, "failed", str(error))
-            return
-        except Exception as error:  # noqa: BLE001 — поток не должен умирать молча
-            store.set_status(recording_id, "failed", f"Внутренняя ошибка: {error}")
-            return
-
-        segments = _segments_as_dicts(merged)
-        _auto_note(recording, segments)
-        _export(recording)
-        store.set_status(recording_id, "done")
+    def _recording_payload(item) -> dict:
+        return {
+            "id": item.id,
+            "title": item.title,
+            "started_at": item.started_at,
+            "duration": item.duration,
+            "status": item.status,
+            "model_id": item.model_id,
+            "error": item.error,
+            "source": item.source,
+            "external_id": item.external_id,
+            "speakers": item.speakers or {},
+            "has_note": store.get_note(item.id) is not None,
+            "has_audio": bool(store.list_audio_channels(item.id)),
+        }
 
     @app.get("/health")
     def health() -> dict:
-        return {
-            "status": "ok",
-            "version": __version__,
-            "protocol": PROTOCOL_VERSION,
-            "data_dir": str(base),
-        }
+        # Без ключа: оболочка и проверка службы узнают, что процесс жив.
+        # Путь к данным не отдаём: он виден только с ключом в /config.
+        return {"status": "ok", "version": __version__, "protocol": PROTOCOL_VERSION}
 
-    @app.get("/config")
+    @app.get("/config", dependencies=admin)
     def config() -> dict:
         llm = LLMConfig.from_env()
         return {
@@ -278,9 +194,10 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                 "base_url": os.environ.get("MAS_ASR_BASE_URL"),
                 "api_key_present": bool(os.environ.get("MAS_ASR_API_KEY")),
             },
+            "queue": store.queue_counts(),
         }
 
-    @app.get("/models")
+    @app.get("/models", dependencies=admin)
     def models() -> dict:
         items = []
         for spec in list_models():
@@ -293,29 +210,33 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "api_count": sum(1 for m in items if m["kind"] == "api"),
         }
 
-    @app.post("/recordings")
+    @app.post("/recordings", dependencies=admin)
     def create_recording(payload: CreateRecording) -> dict:
         try:
             get_model(payload.model_id)
         except KeyError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
-        recording = store.create_recording(payload.title, payload.model_id)
+        recording = store.create_recording(payload.title, payload.model_id, source=payload.source)
         with app.state.lock:
             app.state.writers[recording.id] = {}
+        bus.recording("recording.created", recording)
         return {"id": recording.id, "started_at": recording.started_at, "model_id": recording.model_id}
 
-    @app.post("/recordings/{recording_id}/chunk")
+    @app.post("/recordings/{recording_id}/chunk", dependencies=admin)
     async def add_chunk(recording_id: str, request: Request, channel: str = Query(pattern="^(mic|system)$")) -> dict:
         """Принимает сырой PCM: int16, моно, 48 кГц, little-endian."""
-        if store.get_recording(recording_id) is None:
-            raise HTTPException(status_code=404, detail="Запись не найдена")
-
         body = await request.body()
+        with app.state.lock:
+            writers = app.state.writers.get(recording_id)
+        if writers is None:
+            if store.get_recording(recording_id) is None:
+                raise HTTPException(status_code=404, detail="Запись не найдена")
+            raise HTTPException(status_code=409, detail="Запись уже завершена")
         if not body:
             return {"accepted": 0}
 
-        samples = np.frombuffer(body, dtype=np.int16).astype(np.float32) / 32768.0
+        samples = np.frombuffer(body[: len(body) - len(body) % 2], dtype=np.int16).astype(np.float32) / 32768.0
         with app.state.lock:
             writers = app.state.writers.get(recording_id)
             if writers is None:
@@ -329,7 +250,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             writer.write(samples)
         return {"accepted": int(samples.size)}
 
-    @app.post("/recordings/{recording_id}/stop")
+    @app.post("/recordings/{recording_id}/stop", dependencies=admin)
     def stop_recording(recording_id: str) -> dict:
         recording = store.get_recording(recording_id)
         if recording is None:
@@ -340,9 +261,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if writers is None:
             raise HTTPException(status_code=409, detail="Запись уже завершена")
 
-        # Закрываем WAV: заголовок получает точный размер. В памяти остаются
-        # только сведения о каналах, а не звук.
-        audio: dict[str, AudioInfo] = {}
+        # Закрываем WAV: заголовок получает точный размер.
+        audio = {}
         for name in ("mic", "system"):
             writer = writers.get(name)
             if writer is None:
@@ -356,28 +276,24 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         store.set_channels(
             recording_id,
             {
-                name: {
-                    "samples": info.samples,
-                    "seconds": info.duration,
-                    "rms_dbfs": round(info.rms_dbfs, 1),
-                }
+                name: {"samples": info.samples, "seconds": info.duration, "rms_dbfs": round(info.rms_dbfs, 1)}
                 for name, info in audio.items()
             },
         )
 
-        # Расшифровка и заметки идут в фоне. Остановка возвращает управление
-        # сразу, чтобы можно было начать следующую запись.
-        store.set_status(recording_id, "processing")
-        worker = threading.Thread(
-            target=_process_recording,
-            args=(recording_id, recording.model_id, audio),
-            name=f"mas-process-{recording_id}",
-            daemon=True,
-        )
-        worker.start()
+        if not audio:
+            processor.set_status(recording_id, "failed", "Звук не получен: ни один канал не записан")
+            return {"id": recording_id, "status": "failed", "duration": 0.0, "error": "Звук не получен",
+                    "segments": [], "note": None, "note_error": None}
+
+        # Расшифровка и заметки идут через очередь (ADR 0017). Остановка
+        # возвращает управление сразу.
+        job = processor.enqueue("transcribe", recording_id, {"model": recording.model_id})
+        processor.set_status(recording_id, "processing")
         return {
             "id": recording_id,
             "status": "processing",
+            "job_id": job["id"],
             "duration": duration,
             "error": None,
             "segments": [],
@@ -385,116 +301,68 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             "note_error": None,
         }
 
-    @app.get("/recordings")
+    @app.get("/recordings", dependencies=admin)
     def recordings(limit: int = Query(default=100, ge=1, le=500)) -> dict:
-        items = store.list_recordings(limit)
-        return {
-            "recordings": [
-                {
-                    "id": item.id,
-                    "title": item.title,
-                    "started_at": item.started_at,
-                    "duration": item.duration,
-                    "status": item.status,
-                    "model_id": item.model_id,
-                    "error": item.error,
-                    "has_note": store.get_note(item.id) is not None,
-                    "has_audio": bool(store.list_audio_channels(item.id)),
-                }
-                for item in items
-            ]
-        }
+        return {"recordings": [_recording_payload(item) for item in store.list_recordings(limit)]}
 
-    @app.get("/recordings/{recording_id}")
+    @app.get("/recordings/{recording_id}", dependencies=admin)
     def recording_detail(recording_id: str) -> dict:
         recording = store.get_recording(recording_id)
         if recording is None:
             raise HTTPException(status_code=404, detail="Запись не найдена")
+        job = store.active_job_for(recording_id)
         return {
-            "id": recording.id,
-            "title": recording.title,
-            "started_at": recording.started_at,
-            "duration": recording.duration,
-            "status": recording.status,
-            "model_id": recording.model_id,
-            "error": recording.error,
+            **_recording_payload(recording),
+            "metadata": recording.metadata or {},
             "channels": recording.channels,
             "segments": store.get_segments(recording_id),
             "note": store.get_note(recording_id),
-            "has_audio": bool(store.list_audio_channels(recording_id)),
+            "job": job,
+            "queue": store.queue_counts(),
         }
 
-    @app.patch("/recordings/{recording_id}")
+    @app.patch("/recordings/{recording_id}", dependencies=admin)
     def rename_recording(recording_id: str, payload: RenameRecording) -> dict:
         if not store.update_title(recording_id, payload.title.strip()):
             raise HTTPException(status_code=404, detail="Запись не найдена")
         return {"id": recording_id, "title": payload.title.strip()}
 
-    @app.post("/recordings/{recording_id}/note")
+    @app.post("/recordings/{recording_id}/note", dependencies=admin)
     def create_note(recording_id: str) -> dict:
         recording = store.get_recording(recording_id)
         if recording is None:
             raise HTTPException(status_code=404, detail="Запись не найдена")
-        segments = store.get_segments(recording_id)
-        if not segments:
+        if not store.get_segments(recording_id):
             raise HTTPException(status_code=409, detail="Нет расшифровки: сначала расшифруйте запись")
-
         config = LLMConfig.from_env()
         if not config.configured:
             raise HTTPException(
                 status_code=503,
-                detail="Нет ключа LLM. Задайте MAS_LLM_API_KEY или OPENAI_API_KEY.",
+                detail="Нет ключа LLM. Задайте адрес и ключ в настройках MAS.",
             )
-        try:
-            markdown = generate_note(segments, recording.title, config=config)
-        except NoteError as error:
-            raise HTTPException(status_code=502, detail=str(error)) from error
-        store.save_note(recording_id, markdown)
-        _export(recording)
+        markdown, error = processor.make_note(recording_id)
+        if error or markdown is None:
+            raise HTTPException(status_code=502, detail=error or "LLM не вернула заметки")
+        processor.export(recording_id)
         return {"id": recording_id, "note": markdown, "model": config.model}
 
-    @app.post("/recordings/{recording_id}/retranscribe")
+    @app.post("/recordings/{recording_id}/retranscribe", dependencies=admin)
     def retranscribe(recording_id: str, payload: RetranscribeRequest | None = None) -> dict:
         recording = store.get_recording(recording_id)
         if recording is None:
             raise HTTPException(status_code=404, detail="Запись не найдена")
-
         model_id = (payload.model_id if payload and payload.model_id else recording.model_id) or DEFAULT_MODEL_ID
         try:
             get_model(model_id)
         except KeyError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
+        if not store.list_audio_channels(recording_id):
+            raise HTTPException(status_code=409, detail="Аудио не найдено. Повторная расшифровка невозможна.")
+        # Повторная расшифровка — задание (REL-5): HTTP не ждёт полчаса.
+        job = processor.enqueue("retranscribe", recording_id, {"model": model_id})
+        return {"id": recording_id, "status": "queued", "model_id": model_id, "job_id": job["id"], "segments": []}
 
-        # Читаем только сведения о файлах. Звук загружается блоками в
-        # background-задании, поэтому часовая запись не занимает память.
-        audio: dict[str, AudioInfo] = {}
-        for name in ("mic", "system"):
-            info = store.audio_info(recording_id, name)
-            if info is not None:
-                audio[name] = info
-        if not audio:
-            raise HTTPException(
-                status_code=409,
-                detail="Аудио не найдено. Повторная расшифровка невозможна.",
-            )
-
-        try:
-            with app.state.transcribe_lock:
-                merged = _transcribe(recording, model_id, audio)
-        except (AsrError, KeyError) as error:
-            store.set_status(recording_id, "failed", str(error))
-            raise HTTPException(status_code=502, detail=str(error)) from error
-
-        store.set_status(recording_id, "done")
-        _export(recording)
-        return {
-            "id": recording_id,
-            "status": "done",
-            "model_id": model_id,
-            "segments": _segments_as_dicts(merged),
-        }
-
-    @app.get("/recordings/{recording_id}/export.md")
+    @app.get("/recordings/{recording_id}/export.md", dependencies=admin)
     def export_markdown(recording_id: str) -> Response:
         recording = store.get_recording(recording_id)
         if recording is None:
@@ -508,31 +376,33 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             headers={"Content-Disposition": disposition},
         )
 
-    @app.delete("/recordings/{recording_id}")
+    @app.delete("/recordings/{recording_id}", dependencies=admin)
     def delete_recording(recording_id: str) -> dict:
-        if store.get_recording(recording_id) is None:
+        recording = store.get_recording(recording_id)
+        if recording is None:
             raise HTTPException(status_code=404, detail="Запись не найдена")
         with app.state.lock:
             writers = app.state.writers.pop(recording_id, None)
         for writer in (writers or {}).values():
             writer.discard()
         store.delete_recording(recording_id)
+        bus.emit("recording.deleted", {"recording": {"id": recording_id, "external_id": recording.external_id}}, recording_id)
         return {"deleted": recording_id}
 
-    @app.get("/search")
-    def search(q: str = Query(min_length=1), limit: int = 50) -> dict:
-        try:
-            results = store.search(q, limit)
-        except Exception as error:  # noqa: BLE001 — FTS5 ругается на синтаксис запроса
-            raise HTTPException(status_code=400, detail=f"Некорректный запрос: {error}") from error
-        return {"query": q, "results": results}
+    @app.get("/search", dependencies=admin)
+    def search(q: str = Query(min_length=1, max_length=500), limit: int = Query(default=50, ge=1, le=200)) -> dict:
+        return {"query": q, "results": store.search(q, limit)}
 
     @app.exception_handler(Exception)
     async def unhandled(_request: Request, error: Exception) -> JSONResponse:
-        # Приложение не должно падать из-за одного запроса.
+        # Приложение не должно падать из-за одного запроса. Подробности —
+        # только в журнале процесса (SEC-5).
+        error_id = uuid.uuid4().hex[:8]
+        logger.exception("MAS internal error %s", error_id)
+        print(f"MAS internal error {error_id}: {type(error).__name__}: {error}", flush=True)
         return JSONResponse(
             status_code=500,
-            content={"detail": f"Внутренняя ошибка: {error}"},
+            content={"detail": f"Внутренняя ошибка {error_id}. Подробности в журнале MAS."},
         )
 
     # PWA-клиент отдаётся с того же адреса, что и API. Так нет CORS,
@@ -608,6 +478,7 @@ def main() -> None:
         server = AudioSocketServer(
             app.state.store,
             pool,
+            calls=app.state.calls,
             model_id=os.environ.get("MAS_AUDIOSOCKET_MODEL", DEFAULT_MODEL_ID),
             channel=os.environ.get("MAS_AUDIOSOCKET_CHANNEL", "system"),
             host=os.environ.get("MAS_AUDIOSOCKET_HOST", "127.0.0.1"),
@@ -637,7 +508,10 @@ def main() -> None:
 
         threading.Thread(target=warmup, name="mas-model-preload", daemon=True).start()
 
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    host = os.environ.get("MAS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"MAS: HTTP слушает {host}. Все данные закрыты ключом; Host проверяется.", flush=True)
+    uvicorn.run(app, host=host, port=port, log_level="warning")
 
 
 if __name__ == "__main__":

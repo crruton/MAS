@@ -306,6 +306,15 @@ function createWindow() {
       autoplayPolicy: 'no-user-gesture-required',
     },
   });
+  // Окно показывает только свой интерфейс (SEC-9). Внешние ссылки
+  // открываются в браузере, переходы внутри окна запрещены.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) event.preventDefault();
+  });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
   win.once('ready-to-show', () => {
@@ -577,6 +586,9 @@ ipcMain.on('recording:state', (_event, value) => setRecordingState(value));
 // --- Запись ---
 
 const writers = new Map();
+// Очередь отправки кадров на канал: Promise последнего кадра.
+const chunkQueues = new Map();
+let droppedChunks = 0;
 
 ipcMain.handle('capture:start', async (_event, config) => {
   sampleRate = config?.sampleRate || 48000;
@@ -595,6 +607,8 @@ ipcMain.handle('capture:start', async (_event, config) => {
 
   // Пытаемся создать запись в sidecar. Если он недоступен, пишем только WAV.
   currentRecordingId = null;
+  droppedChunks = 0;
+  chunkQueues.clear();
   let sidecarError = null;
   try {
     await requireSidecar().waitReady(20000);
@@ -631,16 +645,32 @@ ipcMain.on('capture:chunk', (_event, channel, buffer) => {
   if (w.firstT === null) w.firstT = now;
   w.lastT = now;
 
-  // Параллельно отправляем кадр в sidecar. Ошибку сети не пробрасываем:
-  // WAV уже записан, потеря кадра в sidecar не теряет аудио.
+  // Кадр уходит в sidecar через очередь канала: следующий кадр ждёт
+  // предыдущий, поэтому порядок звука не нарушается (REL-1). Ошибку сети не
+  // пробрасываем: WAV уже записан, потеря кадра в sidecar не теряет аудио.
   if (currentRecordingId && sidecar && sidecar.ready) {
-    fetch(`${sidecar.baseUrl}/recordings/${currentRecordingId}/chunk?channel=${channel}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: chunk,
-    }).catch(() => {});
+    const recordingId = currentRecordingId;
+    const target = sidecar;
+    const previous = chunkQueues.get(channel) || Promise.resolve();
+    const next = previous.then(async () => {
+      const ok = await target.sendChunk(recordingId, channel, chunk);
+      if (!ok) {
+        droppedChunks += 1;
+        if (droppedChunks === 1 || droppedChunks % 50 === 0) {
+          logToFile(`Кадры не дошли до sidecar: ${droppedChunks}. WAV в recordings сохранён.`);
+        }
+      }
+    });
+    chunkQueues.set(channel, next);
   }
 });
+
+/** Ждёт, пока все кадры уйдут в sidecar. Нужно перед командой stop. */
+async function flushChunkQueues(timeoutMs = 15000) {
+  const pending = Promise.all([...chunkQueues.values()]);
+  await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, timeoutMs))]);
+  chunkQueues.clear();
+}
 
 ipcMain.handle('capture:stop', async () => {
   const result = {};

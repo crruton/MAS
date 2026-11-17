@@ -242,6 +242,9 @@ def test_store_note(store):
 def client(tmp_path):
     app = create_app(tmp_path)
     with TestClient(app) as test_client:
+        # Внутренние эндпоинты требуют главный токен (ADR 0016).
+        token = (tmp_path / "api-token").read_text(encoding="utf-8").strip()
+        test_client.headers["Authorization"] = f"Bearer {token}"
         yield test_client
 
 
@@ -290,7 +293,7 @@ def test_chunk_and_stop_without_signal(client, monkeypatch):
 
     Провайдер подменён: тест не должен скачивать модель на 484 МБ.
     """
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
     from mas_sidecar.types import AsrResult
 
     class FakeProvider:
@@ -325,7 +328,7 @@ def test_chunk_and_stop_without_signal(client, monkeypatch):
 
 def test_transcription_releases_provider(client, monkeypatch):
     """После расшифровки сервер освобождает модель, чтобы не занимать память."""
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
     from mas_sidecar.types import AsrResult
 
     calls: list[str] = []
@@ -356,7 +359,7 @@ def test_transcription_releases_provider(client, monkeypatch):
 
 
 def test_stop_twice_conflicts(client, monkeypatch):
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
     from mas_sidecar.types import AsrResult
 
     class FakeProvider:

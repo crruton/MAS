@@ -68,15 +68,22 @@ def _bearer(request: Request) -> str | None:
 
 
 def require_token(request: Request) -> None:
-    """Зависимость FastAPI: проверяет Bearer-токен."""
-    expected = getattr(request.app.state, "api_token", None)
-    provided = _bearer(request)
-    if not expected or not provided or not hmac.compare_digest(str(provided), str(expected)):
+    """Зависимость FastAPI для API v1: ключ с правом ``transcribe``.
+
+    Главный токен проходит всегда. Ключ сервиса — если у него есть право
+    ``transcribe`` (ADR 0016).
+    """
+    from .auth import principal_for
+
+    principal = principal_for(request)
+    if principal is None:
         raise HTTPException(
             status_code=401,
             detail="Нужен токен: Authorization: Bearer <токен из %APPDATA%\\MAS\\data\\api-token>",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not principal.allows("transcribe"):
+        raise HTTPException(status_code=403, detail="У ключа нет права transcribe")
 
 
 # --- Пул провайдеров --------------------------------------------------------
@@ -369,17 +376,36 @@ def decode_audio(data: bytes, filename: str | None = None) -> tuple[np.ndarray, 
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return _read_wav(data)
 
-    head = data[:4]
-    if head == b"\x1aE\xdf\xa3" or head == b"OggS" or head[:3] == b"ID3":
-        raise ValueError(
-            "Формат сжат (WebM/OGG/MP3). MAS принимает WAV или сырой PCM16 "
-            "с частотой 16 кГц."
-        )
+    from .media import decode_channels, is_compressed, to_mono
+
+    if is_compressed(data):
+        # Сжатый файл читает ffmpeg, если он установлен. Иначе MediaError
+        # (наследник ValueError) с подсказкой — ответ 415.
+        channels, rate = decode_channels(data)
+        return to_mono(channels), rate
 
     # Сырой PCM16 little-endian. Частота по умолчанию 16 кГц.
     if len(data) % 2:
         data = data[:-1]
     return pcm16_to_float(data), STREAM_RATE
+
+
+async def read_limited(file: UploadFile) -> bytes:
+    """Читает загрузку частями и отвечает 413 сверх ``MAS_MAX_UPLOAD_MB``."""
+    from .media import max_upload_bytes
+
+    limit = max_upload_bytes()
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(status_code=413, detail=f"Файл больше {limit // (1024 * 1024)} МБ (MAS_MAX_UPLOAD_MB)")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _segments(payload: AsrResult) -> list[dict]:
@@ -505,8 +531,8 @@ def build_router() -> APIRouter:
         model: str | None,
         channel: str,
     ) -> AsrResult:
+        data = await read_limited(file)
         try:
-            data = await file.read()
             samples, rate = decode_audio(data, file.filename)
         except ValueError as error:
             raise HTTPException(status_code=415, detail=str(error)) from error
@@ -569,9 +595,10 @@ def build_router() -> APIRouter:
     ) -> None:
         import asyncio
 
-        expected = getattr(websocket.app.state, "api_token", None)
-        token = websocket.query_params.get("token") or ""
-        if not expected or not hmac.compare_digest(token, str(expected)):
+        from .auth import websocket_principal
+
+        principal = websocket_principal(websocket)
+        if principal is None or not principal.allows("transcribe"):
             await websocket.close(code=4401)
             return
 

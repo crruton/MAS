@@ -71,7 +71,11 @@ class AudioSocketServer:
         port: int = 9092,
         idle_timeout: float = 120.0,
         window_seconds: float = 4.0,
+        calls=None,
     ) -> None:
+        # Менеджер звонков API v2: UUID зарегистрированной ноги пишет звук в
+        # канал своей записи (ADR 0018). Без менеджера — старое поведение.
+        self.calls = calls
         self.store = store
         self.pool = pool
         self.model_id = model_id
@@ -188,6 +192,11 @@ class AudioSocketServer:
                     if len(payload) != 16:
                         break
                     uuid_hex = payload.hex()
+                    if self.calls is not None:
+                        leg = await asyncio.to_thread(self.calls.leg_by_uuid, uuid_hex)
+                        if leg is not None:
+                            await self._handle_call_leg(reader, leg)
+                            return
                     if not self._uuid_allowed(uuid_hex):
                         break
                     continue
@@ -243,6 +252,35 @@ class AudioSocketServer:
             if session is not None:
                 self.pool.unlease()
             self.pool.touch()
+
+    async def _handle_call_leg(self, reader: asyncio.StreamReader, leg: dict) -> None:
+        """Звук ноги зарегистрированного звонка. Живой текст не нужен:
+        итог даёт расшифровка всей записи после завершения звонка."""
+        from .calls import CallError
+
+        recording_id = leg["recording_id"]
+        try:
+            channel = await asyncio.to_thread(self.calls.open_leg, recording_id, leg["leg"])
+        except CallError as error:
+            print(f"MAS AudioSocket: нога {leg['leg']} отклонена: {error.detail}", flush=True)
+            return
+        try:
+            while True:
+                header = await asyncio.wait_for(reader.readexactly(3), timeout=self.idle_timeout)
+                kind = header[0]
+                length = int.from_bytes(header[1:3], "big")
+                payload = await asyncio.wait_for(reader.readexactly(length), timeout=self.idle_timeout) if length else b""
+                if kind in (TYPE_HANGUP, TYPE_ERROR):
+                    break
+                frame_rate = FRAME_RATES.get(kind)
+                if frame_rate is None or not payload:
+                    continue
+                samples = resample(pcm16_to_float(payload), frame_rate, STREAM_RATE)
+                self.calls.write(recording_id, channel, samples)
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError):
+            pass
+        finally:
+            await asyncio.to_thread(self.calls.close_leg, recording_id, leg["leg"])
 
     def _open_stream(self, uuid_hex: str, rate: int) -> tuple[str | None, ChannelWriter | None, StreamSession | None]:
         """Создаёт запись, писатель канала и сессию. Ошибка модели закрывает поток."""

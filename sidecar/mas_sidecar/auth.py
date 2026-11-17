@@ -24,7 +24,7 @@ SCOPES = (
     "admin",
 )
 
-DEFAULT_HOSTS = ("127.0.0.1", "localhost", "[::1]", "::1", "testserver")
+DEFAULT_HOSTS = ("127.0.0.1", "localhost", "[::1]", "::1")
 # Пути без ключа: проверка живости и статика PWA (данных в ней нет).
 PUBLIC_PREFIXES = ("/health", "/app", "/favicon.ico")
 

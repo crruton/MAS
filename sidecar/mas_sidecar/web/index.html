@@ -21,9 +21,15 @@
   <body>
     <main class="page">
       <header class="header">
-        <h1>MAS</h1>
-        <button id="settings-toggle" class="ghost" type="button" aria-expanded="false">
-          Настройки
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">M</div>
+          <div>
+            <h1>MAS</h1>
+            <p class="brand-sub">Телефон</p>
+          </div>
+        </div>
+        <button id="settings-toggle" class="icon-btn" type="button" aria-expanded="false" aria-controls="settings" aria-label="Настройки">
+          <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path d="M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z M13 8.9V7.1l-1.6-.4-.4-1 .9-1.4-1.3-1.3-1.4.9-1-.4L7.9 2H6.1l-.4 1.5-1 .4-1.4-.9L2 4.3l.9 1.4-.4 1-1.5.4v1.8l1.5.4.4 1-.9 1.4L3.3 13l1.4-.9 1 .4.4 1.5h1.8l.4-1.5 1-.4 1.4.9 1.3-1.3-.9-1.4.4-1Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>
         </button>
       </header>
 
@@ -31,55 +37,60 @@
         <label class="field">
           <span>Токен API</span>
           <input id="token" type="password" autocomplete="off" spellcheck="false"
-            placeholder="из api-token" />
+            placeholder="из файла api-token" />
         </label>
         <div class="row">
-          <button id="save-token" class="btn" type="button">Сохранить токен</button>
-          <button id="check" class="btn ghost" type="button">Проверить связь</button>
+          <button id="save-token" class="btn primary" type="button">Сохранить токен</button>
+          <button id="check" class="btn" type="button">Проверить связь</button>
         </div>
         <p id="health" class="hint" role="status"></p>
+        <label class="check">
+          <input id="save-meeting" type="checkbox" />
+          <span>Сохранять запись как встречу в MAS: с заметками и в общем списке</span>
+        </label>
         <p class="hint">
           Токен хранится только в этом браузере. Адрес — тот, с которого открыта
-          страница: sidecar отдаёт её сам.
+          страница: MAS отдаёт её сам.
         </p>
-      </section>
-
-      <section class="card record-card">
-        <button id="record" class="record" type="button" aria-pressed="false">
-          <span class="record-dot" aria-hidden="true"></span>
-          <span id="record-label">Записать</span>
-        </button>
-        <p id="timer" class="timer">00:00</p>
-        <p id="status" class="hint" role="status">Готово к записи</p>
-        <label class="field file-field">
-          <span>Или отправить файл WAV</span>
-          <input id="file" type="file" accept="audio/wav,audio/x-wav,audio/*" />
-        </label>
       </section>
 
       <section class="card hidden" id="result-card" aria-live="polite">
         <div class="row space">
-          <h2>Расшифровка</h2>
-          <button id="copy" class="btn ghost" type="button">Копировать</button>
+          <h2 class="micro">Расшифровка</h2>
+          <button id="copy" class="btn small" type="button">Копировать</button>
         </div>
         <p id="result" class="result"></p>
       </section>
 
-      <section class="card">
+      <section class="card history-card">
         <div class="row space">
-          <h2>История</h2>
-          <button id="clear" class="btn ghost" type="button">Очистить</button>
+          <h2 class="micro">История на телефоне</h2>
+          <button id="clear" class="btn small ghost" type="button">Очистить</button>
         </div>
         <ul id="history" class="history"></ul>
-        <p id="history-empty" class="hint">Пока пусто.</p>
+        <p id="history-empty" class="hint">Пока пусто. Нажмите кнопку записи внизу.</p>
       </section>
 
-      <footer class="footer">
-        <p class="hint">
-          Запись идёт только по нажатию. Индикатор виден всё время записи.
-          На iPhone экран не блокируйте: система останавливает запись.
-        </p>
-      </footer>
+      <p class="hint footer-note">
+        Запись идёт только по нажатию, индикатор виден всё время записи.
+        <strong>На iPhone не блокируйте экран:</strong> система остановит запись.
+      </p>
     </main>
+
+    <!-- Запись — внизу, в зоне большого пальца (UX-11) -->
+    <section class="dock" aria-label="Запись">
+      <div class="dock-info">
+        <p id="timer" class="timer" role="timer">00:00</p>
+        <p id="status" class="hint" role="status" aria-live="polite">Готово к записи</p>
+      </div>
+      <button id="record" class="record" type="button" aria-pressed="false">
+        <span class="record-dot" aria-hidden="true"></span>
+        <span id="record-label" class="visually-hidden">Записать</span>
+      </button>
+      <label class="btn file-btn">
+        <input id="file" type="file" accept="audio/wav,audio/x-wav,audio/*" class="visually-hidden" />
+        <span>Файл…</span>
+      </label>
+    </section>
   </body>
 </html>

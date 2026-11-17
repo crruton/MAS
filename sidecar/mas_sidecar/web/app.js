@@ -6,11 +6,18 @@
  * и уходит в POST /api/v1/transcribe с Bearer-токеном.
  *
  * Токен хранится в localStorage этого браузера и не уходит никуда,
- * кроме самого MAS.
+ * кроме самого MAS. Ссылка вида /app/#token=<ключ> сохраняет токен и сразу
+ * убирает его из адресной строки.
+ *
+ * Флаг «Сохранять как встречу» отправляет запись в API v2
+ * (POST /api/v2/recordings, source=mobile): она появляется в списке встреч
+ * окна MAS, получает заметки и уходит во вебхуки (UX-18).
  */
 
 const TOKEN_KEY = 'mas.token';
 const HISTORY_KEY = 'mas.history';
+const SAVE_KEY = 'mas.saveMeeting';
+const WARN_BEFORE_SECONDS = 120;
 const MODEL = 'gigaam-v3-e2e-ctc';
 const MAX_SECONDS = 15 * 60;
 const HISTORY_LIMIT = 30;
@@ -34,6 +41,7 @@ const ui = {
   history: el('history'),
   historyEmpty: el('history-empty'),
   clear: el('clear'),
+  saveMeeting: el('save-meeting'),
 };
 
 const state = {
@@ -206,6 +214,7 @@ async function startRecording() {
   });
 
   state.startedAt = Date.now();
+  state.warned = false;
   state.recorder.start();
   ui.record.setAttribute('aria-pressed', 'true');
   ui.recordLabel.textContent = 'Остановить';
@@ -214,6 +223,11 @@ async function startRecording() {
     const seconds = (Date.now() - state.startedAt) / 1000;
     ui.timer.textContent = formatTime(seconds);
     if (seconds >= MAX_SECONDS) stopRecording();
+    else if (seconds >= MAX_SECONDS - WARN_BEFORE_SECONDS && !state.warned) {
+      state.warned = true;
+      setStatus('Через 2 минуты запись остановится: предел 15 минут.', 'warn');
+      if (navigator.vibrate) navigator.vibrate(200);
+    }
   }, 250);
 }
 
@@ -315,6 +329,43 @@ function encodeWav(samples, sampleRate) {
 
 /* ---------- Отправка ---------- */
 
+async function apiError(response) {
+  try {
+    const body = await response.json();
+    return body.detail || `HTTP ${response.status}`;
+  } catch {
+    return `HTTP ${response.status}`;
+  }
+}
+
+/** Запись становится встречей в MAS: очередь, текст, заметки (API v2). */
+async function saveAsMeeting(blob, seconds, token) {
+  const form = new FormData();
+  form.append('file', blob, 'voice.wav');
+  form.append('model', MODEL);
+  form.append('channel', 'mic');
+  form.append('source', 'mobile');
+  form.append('title', `С телефона, ${new Date().toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`);
+  const headers = { Authorization: `Bearer ${token}` };
+  const created = await fetch('/api/v2/recordings', { method: 'POST', headers, body: form, signal: timeoutSignal(120000) });
+  if (!created.ok) throw new Error(`MAS: ${await apiError(created)}`);
+  const { recording, job } = await created.json();
+  setStatus('Встреча сохранена. Ждём расшифровку…');
+  const deadline = Date.now() + 20 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const response = await fetch(`/api/v2/jobs/${job.id}`, { headers, signal: timeoutSignal(15000) });
+    if (!response.ok) continue;
+    const current = await response.json();
+    if (current.status === 'failed') throw new Error(`MAS: ${current.error || 'расшифровка не удалась'}`);
+    if (current.status === 'done') break;
+  }
+  const transcript = await fetch(`/api/v2/recordings/${recording.id}/transcript`, { headers, signal: timeoutSignal(15000) });
+  if (!transcript.ok) throw new Error(`MAS: ${await apiError(transcript)}`);
+  const body = await transcript.json();
+  return String(body.text || '').trim();
+}
+
 async function transcribe(blob, seconds) {
   const token = getToken();
   if (!token) {
@@ -330,6 +381,24 @@ async function transcribe(blob, seconds) {
 
   state.busy = true;
   ui.record.disabled = true;
+  if (ui.saveMeeting?.checked) {
+    try {
+      const text = await saveAsMeeting(blob, seconds, token);
+      if (!text) {
+        setStatus('Встреча сохранена, но речь не распознана.', 'error');
+        return;
+      }
+      showResult(text);
+      addHistory(text, seconds);
+      setStatus('Готово. Встреча есть в списке MAS на компьютере.', 'ok');
+    } catch (error) {
+      setStatus(error?.message || 'Не удалось сохранить встречу.', 'error');
+    } finally {
+      state.busy = false;
+      ui.record.disabled = false;
+    }
+    return;
+  }
   try {
     const response = await fetch('/api/v1/transcribe', {
       method: 'POST',
@@ -465,6 +534,9 @@ function renderHistory() {
 }
 
 ui.clear.addEventListener('click', () => {
+  if (!loadHistory().length) return;
+  // История живёт только в этом браузере: без подтверждения её не вернуть.
+  if (!window.confirm('Очистить историю на этом телефоне? Встречи в MAS останутся.')) return;
   localStorage.removeItem(HISTORY_KEY);
   renderHistory();
   setStatus('История очищена.');
@@ -472,7 +544,23 @@ ui.clear.addEventListener('click', () => {
 
 /* ---------- Запуск ---------- */
 
+// Ссылка из окна MAS: /app/#token=<ключ>. Токен сохраняется, адрес очищается.
+(() => {
+  const match = location.hash.match(/token=([^&]+)/);
+  if (!match) return;
+  try {
+    localStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]).trim());
+  } catch {
+    /* приватный режим: токен введут вручную */
+  }
+  history.replaceState(null, '', location.pathname + location.search);
+})();
+
 ui.token.value = getToken();
+if (ui.saveMeeting) {
+  ui.saveMeeting.checked = localStorage.getItem(SAVE_KEY) === '1';
+  ui.saveMeeting.addEventListener('change', () => localStorage.setItem(SAVE_KEY, ui.saveMeeting.checked ? '1' : '0'));
+}
 renderHistory();
 
 if ('serviceWorker' in navigator) {

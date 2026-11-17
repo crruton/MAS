@@ -1,6 +1,6 @@
 /* Офлайн-оболочка PWA. API не кэшируется: расшифровка всегда свежая. */
 
-const CACHE = 'mas-web-v3';
+const CACHE = 'mas-web-v4';
 const SHELL = [
   './',
   './index.html',

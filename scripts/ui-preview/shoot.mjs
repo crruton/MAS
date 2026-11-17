@@ -48,6 +48,10 @@ const shots = [
   { name: 'desktop-recording', state: 'detail', width: 1440, height: 900, action: 'record' },
   { name: 'desktop-search', state: 'list', width: 1440, height: 900, action: 'search' },
   { name: 'desktop-narrow', state: 'detail', width: 960, height: 760 },
+  { name: 'desktop-call', state: 'list', width: 1440, height: 900, select: 'e5f6a1b2c3d4' },
+  { name: 'desktop-failed', state: 'list', width: 1440, height: 900, select: 'c3d4e5f6a1b2' },
+  { name: 'desktop-integrations', state: 'detail', width: 1440, height: 900, action: 'integrations' },
+  { name: 'desktop-delete', state: 'detail', width: 1440, height: 900, action: 'delete' },
 ];
 
 const browser = await playwright.chromium.launch({
@@ -66,13 +70,21 @@ for (const shot of shots) {
   await tab.addInitScript({ content: mock });
   await tab.goto(`${page}?state=${shot.state}`);
   await tab.waitForTimeout(500);
-  const select = await tab.evaluate(() => window.__MAS_PREVIEW__?.select);
+  const select = shot.select || (await tab.evaluate(() => window.__MAS_PREVIEW__?.select));
   if (select) {
     await tab.locator(`[data-id="${select}"]`).first().click().catch(() => {});
     await tab.waitForTimeout(300);
   }
   if (shot.action === 'settings') {
     await tab.locator('#settings-open').click();
+    await tab.waitForTimeout(300);
+  }
+  if (shot.action === 'integrations') {
+    await tab.locator('#integrations-open').click();
+    await tab.waitForTimeout(300);
+  }
+  if (shot.action === 'delete') {
+    await tab.locator('#delete').click();
     await tab.waitForTimeout(300);
   }
   if (shot.action === 'record') {
@@ -84,7 +96,7 @@ for (const shot of shots) {
     await tab.waitForTimeout(700);
   }
   const file = path.join(out, `${shot.name}.png`);
-  await tab.screenshot({ path: file, fullPage: true });
+  await tab.screenshot({ path: file, fullPage: false });
   report.push({ shot: shot.name, file, errors });
   await context.close();
 }

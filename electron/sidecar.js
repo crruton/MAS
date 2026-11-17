@@ -31,6 +31,7 @@ class Sidecar {
     this.protocol = null;
     this.logs = [];
     this.token = null;
+    this.audiosocket = null;
   }
 
   /** Каталог данных sidecar: там лежит главный токен api-token. */
@@ -118,6 +119,8 @@ class Sidecar {
         this._log(line);
         const match = line.match(/^PORT=(\d+)$/);
         if (match) this.port = Number(match[1]);
+        const socketLine = line.match(/^AUDIOSOCKET=(\S+)$/);
+        if (socketLine) this.audiosocket = socketLine[1];
       }
     });
 

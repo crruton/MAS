@@ -2,130 +2,142 @@
  * Интерфейс MAS.
  *
  * Захват двух каналов на общем AudioContext (ADR 0004), отправка кадров в
- * sidecar, выбор модели из общего списка, заметки, список встреч, экспорт.
+ * sidecar, список встреч, карточка встречи, заметки, экспорт, настройки.
+ * Стиль и состояния — ADR 0019 и критика impeccable
+ * (docs/review/2026-11-17-critique.md).
  */
 
 const SAMPLE_RATE = 48000;
 const FRAME_MS = 100;
 const FRAME_SAMPLES = (SAMPLE_RATE * FRAME_MS) / 1000;
+const ACTIVE = new Set(['recording', 'queued', 'processing', 'transcribing']);
 
+const $ = (id) => document.getElementById(id);
 const el = {
-  model: document.getElementById('model'),
-  modelHint: document.getElementById('model-hint'),
-  reloadModels: document.getElementById('reload-models'),
-  title: document.getElementById('title'),
-  micDevice: document.getElementById('mic-device'),
-  start: document.getElementById('start'),
-  stop: document.getElementById('stop'),
-  timer: document.getElementById('timer'),
-  seconds: document.getElementById('seconds'),
-  micLevel: document.getElementById('mic-level'),
-  systemLevel: document.getElementById('system-level'),
-  micInfo: document.getElementById('mic-info'),
-  systemInfo: document.getElementById('system-info'),
-  recBanner: document.getElementById('rec-banner'),
-  recTime: document.getElementById('rec-time'),
-  recordings: document.getElementById('recordings'),
-  search: document.getElementById('search'),
-  sidecarBadge: document.getElementById('sidecar-badge'),
-  log: document.getElementById('log'),
-  refresh: document.getElementById('refresh'),
-  openData: document.getElementById('open-data'),
+  model: $('model'),
+  modelHint: $('model-hint'),
+  reloadModels: $('reload-models'),
+  title: $('title'),
+  micDevice: $('mic-device'),
+  start: $('start'),
+  startLabel: $('start-label'),
+  stop: $('stop'),
+  timer: $('timer'),
+  seconds: $('seconds'),
+  micLevel: $('mic-level'),
+  systemLevel: $('system-level'),
+  micInfo: $('mic-info'),
+  systemInfo: $('system-info'),
+  recBanner: $('rec-banner'),
+  recTime: $('rec-time'),
+  recordings: $('recordings'),
+  search: $('search'),
+  sidecarBadge: $('sidecar-badge'),
+  log: $('log'),
+  refresh: $('refresh'),
+  openData: $('open-data'),
+  diagOpen: $('diag-open'),
+  diag: $('diag'),
+  diagSidecar: $('diag-sidecar'),
+  openLog: $('open-log'),
 
-  detailEmpty: document.getElementById('detail-empty'),
-  detail: document.getElementById('detail'),
-  detailTitle: document.getElementById('detail-title'),
-  detailMeta: document.getElementById('detail-meta'),
-  rename: document.getElementById('rename'),
-  note: document.getElementById('note'),
-  transcript: document.getElementById('transcript'),
-  actionStatus: document.getElementById('action-status'),
-  noteGenerate: document.getElementById('note-generate'),
-  retranscribe: document.getElementById('retranscribe'),
-  export: document.getElementById('export'),
-  delete: document.getElementById('delete'),
+  detailEmpty: $('detail-empty'),
+  detail: $('detail'),
+  detailTitle: $('detail-title'),
+  detailMeta: $('detail-meta'),
+  rename: $('rename'),
+  note: $('note'),
+  transcript: $('transcript'),
+  speakersHint: $('speakers-hint'),
+  actionStatus: $('action-status'),
+  noteGenerate: $('note-generate'),
+  retranscribe: $('retranscribe'),
+  export: $('export'),
+  delete: $('delete'),
+  processing: $('processing'),
+  processingTitle: $('processing-title'),
+  processingText: $('processing-text'),
+  failed: $('failed'),
+  failedText: $('failed-text'),
+  failedRetry: $('failed-retry'),
 
-  settingsOpen: document.getElementById('settings-open'),
-  settings: document.getElementById('settings'),
-  settingsForm: document.getElementById('settings-form'),
-  settingsStatus: document.getElementById('settings-status'),
-  settingsSave: document.getElementById('settings-save'),
-  settingsCancel: document.getElementById('settings-cancel'),
-  settingsData: document.getElementById('settings-data'),
-  settingsExport: document.getElementById('settings-export'),
-  llmPreset: document.getElementById('llm-preset'),
-  llmBase: document.getElementById('llm-base'),
-  llmModel: document.getElementById('llm-model'),
-  llmKey: document.getElementById('llm-key'),
-  asrBase: document.getElementById('asr-base'),
-  asrKey: document.getElementById('asr-key'),
-  autoStart: document.getElementById('auto-start'),
-  keepModel: document.getElementById('keep-model'),
+  retranscribeDialog: $('retranscribe-dialog'),
+  retranscribeModel: $('retranscribe-model'),
+  retranscribeConfirm: $('retranscribe-confirm'),
+  deleteDialog: $('delete-dialog'),
+  deleteText: $('delete-text'),
+  deleteConfirm: $('delete-confirm'),
+
+  settingsOpen: $('settings-open'),
+  settings: $('settings'),
+  settingsStatus: $('settings-status'),
+  settingsSave: $('settings-save'),
+  settingsData: $('settings-data'),
+  settingsExport: $('settings-export'),
+  llmPreset: $('llm-preset'),
+  llmBase: $('llm-base'),
+  llmModel: $('llm-model'),
+  llmKey: $('llm-key'),
+  asrBase: $('asr-base'),
+  asrKey: $('asr-key'),
+  autoStart: $('auto-start'),
+  keepModel: $('keep-model'),
+
+  integrationsOpen: $('integrations-open'),
+  integrations: $('integrations'),
+  apiUrl: $('api-url'),
+  tokenPath: $('token-path'),
+  audiosocketAddr: $('audiosocket-addr'),
+  copyUrl: $('copy-url'),
+  copyToken: $('copy-token'),
+  integrationsStatus: $('integrations-status'),
+
+  emptyStart: $('empty-start'),
+  emptySettings: $('empty-settings'),
+  emptyIntegrations: $('empty-integrations'),
+  toasts: $('toasts'),
 };
 
 let running = false;
+let starting = false;
 let startedAt = 0;
 let timerId = null;
 let autoStopId = null;
 const channels = {};
 let modelsById = new Map();
+let modelsPayload = null;
 // Модель по умолчанию приходит от sidecar. Значение ниже — запасное.
 let defaultModelId = 'gigaam-v3-e2e-ctc';
 let selectedId = null;
 let currentDetail = null;
 let settingsState = null;
 let actionBusy = false;
+let sidecarInfo = { ready: false };
+let recordingsCache = [];
 const watching = new Set();
 
-const STATUS_LABELS = {
-  recording: 'запись',
-  processing: 'в обработке',
-  transcribing: 'расшифровка',
-  done: 'готово',
-  failed: 'ошибка',
+const STATUS = {
+  recording: { label: 'запись', kind: 'rec' },
+  queued: { label: 'в очереди', kind: 'busy' },
+  processing: { label: 'в обработке', kind: 'busy' },
+  transcribing: { label: 'расшифровка', kind: 'busy' },
+  done: { label: 'готово', kind: 'ok' },
+  failed: { label: 'ошибка', kind: 'err' },
 };
+const SOURCES = { desktop: 'окно', mobile: 'телефон', api: 'API', telephony: 'звонок' };
 
 function statusLabel(status) {
-  return STATUS_LABELS[status] || status || '';
+  return (STATUS[status] && STATUS[status].label) || status || '';
 }
 
-/** Ждёт загрузки списка моделей. Sidecar может подняться позже окна. */
-async function waitModels(timeoutMs = 25000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (modelsById.size) return true;
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  return modelsById.size > 0;
+function speakerNames(detail) {
+  return { mic: 'Вы', system: 'Собеседник', ...((detail && detail.speakers) || {}) };
 }
 
-/** Один AudioContext на оба канала — ADR 0004. */
-let sharedCtx = null;
-
-function getContext() {
-  if (!sharedCtx || sharedCtx.state === 'closed') {
-    sharedCtx = new AudioContext({ sampleRate: SAMPLE_RATE });
-  }
-  return sharedCtx;
-}
-
-function log(message) {
-  const line = `${new Date().toLocaleTimeString('ru-RU')}  ${message}`;
-  el.log.textContent = `${line}\n${el.log.textContent}`.slice(0, 16000);
-}
-
-function setInfo(channel, text) {
-  if (channel === 'mic') el.micInfo.textContent = text;
-  else el.systemInfo.textContent = text;
-}
-
-function setLevel(channel, value) {
-  const bar = channel === 'mic' ? el.micLevel : el.systemLevel;
-  bar.style.width = `${Math.min(100, Math.round(value * 100))}%`;
-}
+// --- Общие помощники ---
 
 function escapeHtml(text) {
-  return String(text)
+  return String(text ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -138,8 +150,102 @@ function formatDuration(seconds) {
   const minutes = Math.floor((total % 3600) / 60);
   const secs = total % 60;
   const pad = (value) => String(value).padStart(2, '0');
-  return hours ? `${hours}:${pad(minutes)}:${pad(secs)}` : `${minutes}:${pad(secs)}`;
+  return hours ? `${hours}:${pad(minutes)}:${pad(secs)}` : `${pad(minutes)}:${pad(secs)}`;
 }
+
+function formatDate(timestamp) {
+  const date = new Date(timestamp * 1000);
+  const today = new Date();
+  const sameDay = date.toDateString() === today.toDateString();
+  const yesterday = new Date(today.getTime() - 86400000).toDateString() === date.toDateString();
+  const time = date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  if (sameDay) return `сегодня, ${time}`;
+  if (yesterday) return `вчера, ${time}`;
+  return `${date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}, ${time}`;
+}
+
+function log(message) {
+  const line = `${new Date().toLocaleTimeString('ru-RU')}  ${message}`;
+  const lines = `${line}\n${el.log.textContent}`.split('\n').slice(0, 400);
+  el.log.textContent = lines.join('\n');
+}
+
+function toast(message, kind = '') {
+  const node = document.createElement('div');
+  node.className = `toast ${kind}`;
+  node.textContent = message;
+  el.toasts.appendChild(node);
+  setTimeout(() => node.remove(), kind === 'err' ? 6000 : 3500);
+}
+
+function setActionStatus(text, isError = false) {
+  el.actionStatus.textContent = text || '';
+  el.actionStatus.classList.toggle('err', Boolean(isError));
+}
+
+// --- Окна ---
+
+let lastFocus = null;
+
+function openModal(node, focusTarget) {
+  lastFocus = document.activeElement;
+  node.hidden = false;
+  const target = focusTarget || node.querySelector('input, select, button:not(.x)');
+  if (target) setTimeout(() => target.focus(), 0);
+}
+
+function closeModal(node) {
+  node.hidden = true;
+  if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+}
+
+for (const backdrop of document.querySelectorAll('.modal-backdrop')) {
+  backdrop.addEventListener('click', (event) => {
+    if (event.target === backdrop || event.target.closest('[data-close]')) closeModal(backdrop);
+  });
+}
+
+document.addEventListener('keydown', (event) => {
+  const open = [...document.querySelectorAll('.modal-backdrop')].find((node) => !node.hidden);
+  if (open) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeModal(open);
+    } else if (event.key === 'Tab') {
+      // Фокус не уходит из открытого окна.
+      const focusable = [...open.querySelectorAll('button, input, select, textarea, summary, [tabindex="0"]')].filter(
+        (item) => !item.disabled && item.offsetParent !== null,
+      );
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    return;
+  }
+  const ctrl = event.ctrlKey || event.metaKey;
+  if (ctrl && event.key.toLowerCase() === 'f') {
+    event.preventDefault();
+    el.search.focus();
+    el.search.select();
+  } else if (ctrl && event.key.toLowerCase() === 'e' && selectedId) {
+    event.preventDefault();
+    el.export.click();
+  } else if (ctrl && event.key === 'Enter' && selectedId && !el.noteGenerate.disabled) {
+    event.preventDefault();
+    el.noteGenerate.click();
+  } else if (event.key === 'F2' && selectedId) {
+    event.preventDefault();
+    el.detailTitle.focus();
+    el.detailTitle.select();
+  }
+});
 
 // --- Модели ---
 
@@ -148,49 +254,47 @@ function formatSize(mb) {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} ГБ` : `${mb} МБ`;
 }
 
-function renderModels(payload) {
-  el.model.innerHTML = '';
-  modelsById = new Map();
-
-  if (payload.error) {
-    const option = document.createElement('option');
-    option.textContent = 'sidecar недоступен';
-    el.model.appendChild(option);
-    el.modelHint.textContent = payload.error;
-    return;
-  }
-
+function fillModelSelect(select, payload, selected) {
+  select.innerHTML = '';
   const groups = [
-    { label: 'Локальные (без сети, без ключа)', kind: 'local' },
-    { label: 'Облачные (нужен ключ и сеть)', kind: 'api' },
+    { label: 'Локальные — без сети и ключа', kind: 'local' },
+    { label: 'Облачные — нужны ключ и сеть', kind: 'api' },
   ];
-
   for (const group of groups) {
     const items = payload.models.filter((model) => model.kind === group.kind);
     if (!items.length) continue;
-
     const optgroup = document.createElement('optgroup');
     optgroup.label = group.label;
-
     for (const model of items) {
-      modelsById.set(model.id, model);
       const option = document.createElement('option');
       option.value = model.id;
-
       const parts = [model.label];
       if (model.size_mb) parts.push(formatSize(model.size_mb));
-      if (!model.available) parts.push('— недоступна');
+      if (!model.available) parts.push('недоступна');
       option.textContent = parts.join(' · ');
+      option.disabled = !model.available;
       if (!model.available) option.title = model.unavailable_reason || 'недоступна';
       optgroup.appendChild(option);
     }
-    el.model.appendChild(optgroup);
+    select.appendChild(optgroup);
   }
+  if (selected && [...select.options].some((option) => option.value === selected && !option.disabled)) {
+    select.value = selected;
+  }
+}
 
-  if (payload.default) {
-    el.model.value = payload.default;
-    defaultModelId = payload.default;
+function renderModels(payload) {
+  modelsById = new Map();
+  if (payload.error) {
+    el.model.innerHTML = '<option value="">распознавание недоступно</option>';
+    el.modelHint.textContent = 'Распознавание не запущено. Запись сохранится, расшифровка будет позже.';
+    el.modelHint.classList.add('warn');
+    return;
   }
+  modelsPayload = payload;
+  for (const model of payload.models) modelsById.set(model.id, model);
+  if (payload.default) defaultModelId = payload.default;
+  fillModelSelect(el.model, payload, el.model.value || payload.default);
   updateModelHint();
 }
 
@@ -200,38 +304,76 @@ function updateModelHint() {
     el.modelHint.textContent = '';
     return;
   }
-  const parts = [model.description];
-  if (model.notes) parts.push(model.notes);
+  const parts = [];
+  if (model.kind === 'api') parts.push('Облачная модель: звук уйдёт на внешний сервер.');
   if (!model.available) parts.push(`Недоступна: ${model.unavailable_reason}`);
-  if (model.kind === 'api') parts.push('Данные уйдут на внешний сервер.');
   el.modelHint.textContent = parts.join(' ');
-  el.modelHint.classList.toggle('warn', !model.available);
+  el.modelHint.classList.toggle('warn', parts.length > 0);
 }
 
 async function loadModels() {
-  el.model.innerHTML = '<option value="">загрузка…</option>';
   const payload = await window.mas.listModels();
   renderModels(payload);
-  const local = payload.models ? payload.models.filter((model) => model.kind === 'local').length : 0;
-  const api = payload.models ? payload.models.filter((model) => model.kind === 'api').length : 0;
-  log(`Модели: ${local} локальных, ${api} облачных`);
+  if (payload.models) {
+    const local = payload.models.filter((model) => model.kind === 'local').length;
+    const api = payload.models.filter((model) => model.kind === 'api').length;
+    log(`Модели: ${local} локальных, ${api} облачных`);
+  }
 }
 
-// --- Sidecar ---
+/** Ждёт загрузки списка моделей. Sidecar может подняться позже окна. */
+async function waitModels(timeoutMs = 25000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (modelsById.size) return true;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return modelsById.size > 0;
+}
+
+// --- Состояние sidecar ---
 
 function renderSidecar(info) {
+  sidecarInfo = info || { ready: false };
+  const text = el.sidecarBadge.querySelector('span');
   if (info.ready) {
-    const protocol = info.protocol ? `, протокол ${info.protocol}` : '';
-    el.sidecarBadge.textContent = `sidecar: работает, порт ${info.port}${protocol}`;
-    el.sidecarBadge.className = 'badge ok';
+    text.textContent = 'Распознавание работает';
+    el.sidecarBadge.className = 'conn ok';
+    el.sidecarBadge.title = `sidecar: порт ${info.port}, протокол ${info.protocol ?? '?'}`;
+    el.diagSidecar.textContent = `sidecar работает: порт ${info.port}, протокол ${info.protocol ?? '?'}`;
   } else {
-    el.sidecarBadge.textContent = 'sidecar: не работает';
-    el.sidecarBadge.className = 'badge bad';
+    text.textContent = 'Распознавание не отвечает';
+    el.sidecarBadge.className = 'conn bad';
+    el.sidecarBadge.title = info.error || '';
+    el.diagSidecar.textContent = `sidecar не работает: ${info.error || 'нет ответа'}`;
     if (info.error) log(`Sidecar: ${info.error}`);
   }
 }
 
 // --- Захват ---
+
+/** Один AudioContext на оба канала — ADR 0004. */
+let sharedCtx = null;
+
+function getContext() {
+  if (!sharedCtx || sharedCtx.state === 'closed') {
+    sharedCtx = new AudioContext({ sampleRate: SAMPLE_RATE });
+  }
+  return sharedCtx;
+}
+
+function setInfo(channel, text, bad = false) {
+  const node = channel === 'mic' ? el.micInfo : el.systemInfo;
+  node.textContent = text;
+  node.classList.toggle('bad', bad);
+}
+
+function setLevel(channel, value) {
+  const bar = channel === 'mic' ? el.micLevel : el.systemLevel;
+  const percent = Math.min(100, Math.round(value * 100));
+  bar.style.width = `${percent}%`;
+  bar.parentElement.setAttribute('aria-valuenow', String(percent));
+}
 
 function createFramer(channel, onFrame) {
   let pending = new Float32Array(0);
@@ -239,7 +381,6 @@ function createFramer(channel, onFrame) {
     const merged = new Float32Array(pending.length + samples.length);
     merged.set(pending, 0);
     merged.set(samples, pending.length);
-
     let offset = 0;
     while (merged.length - offset >= FRAME_SAMPLES) {
       onFrame(merged.subarray(offset, offset + FRAME_SAMPLES), channel);
@@ -268,24 +409,20 @@ function attach(stream, channel) {
   const ctx = getContext();
   const source = ctx.createMediaStreamSource(stream);
   const processor = ctx.createScriptProcessor(4096, 1, 1);
-
   const framer = createFramer(channel, (frame) => {
     const pcm = floatToPcm16(frame);
     window.mas.chunk(channel, pcm.buffer);
   });
-
   processor.onaudioprocess = (event) => {
     const input = event.inputBuffer.getChannelData(0);
     setLevel(channel, rms(input) * 4);
     framer(new Float32Array(input));
   };
-
   source.connect(processor);
   const mute = ctx.createGain();
   mute.gain.value = 0;
   processor.connect(mute);
   mute.connect(ctx.destination);
-
   channels[channel] = { source, processor, mute, stream };
 }
 
@@ -316,6 +453,7 @@ async function listMics() {
     const current = el.micDevice.value;
     el.micDevice.innerHTML = '<option value="">по умолчанию</option>';
     for (const mic of mics) {
+      if (!mic.deviceId || mic.deviceId === 'default') continue;
       const option = document.createElement('option');
       option.value = mic.deviceId;
       option.textContent = mic.label || `микрофон ${mic.deviceId.slice(0, 6)}`;
@@ -329,11 +467,14 @@ async function listMics() {
 
 function startTimer() {
   startedAt = performance.now();
-  timerId = setInterval(() => {
-    const text = `${((performance.now() - startedAt) / 1000).toFixed(1)} с`;
+  const tick = () => {
+    const text = formatDuration((performance.now() - startedAt) / 1000);
     el.timer.textContent = text;
     el.recTime.textContent = text;
-  }, 100);
+    el.startLabel.textContent = `Остановить · ${text}`;
+  };
+  tick();
+  timerId = setInterval(tick, 250);
 }
 
 function stopTimer() {
@@ -341,78 +482,144 @@ function stopTimer() {
   timerId = null;
 }
 
-async function start() {
-  if (running) return;
-  el.start.disabled = true;
-  log('Запуск захвата');
-
-  let micStream = null;
-  let systemStream = null;
-
-  try {
-    micStream = await getMicStream();
-    log(`Микрофон: ${micStream.getAudioTracks()[0]?.label || 'без имени'}`);
-    await listMics();
-  } catch (error) {
-    log(`ОШИБКА микрофона: ${error.message}`);
-    setInfo('mic', 'недоступен');
-  }
-
-  try {
-    systemStream = await getSystemStream();
-    const track = systemStream.getAudioTracks()[0];
-    if (!track) {
-      log('ОШИБКА: системный поток без звуковой дорожки');
-      setInfo('system', 'нет звуковой дорожки');
-      systemStream = null;
-    } else {
-      log(`Системный звук: ${track.label || 'без имени'}`);
-    }
-  } catch (error) {
-    log(`ОШИБКА системного звука: ${error.message}`);
-    setInfo('system', 'недоступен');
-  }
-
-  const info = await window.mas.start({
-    sampleRate: SAMPLE_RATE,
-    modelId: el.model.value || defaultModelId,
-    title: el.title.value || '',
-  });
-
-  if (info.sidecarError) {
-    log(`Sidecar недоступен, пишем только WAV: ${info.sidecarError}`);
-  } else {
-    log(`Запись ${info.recordingId} создана в sidecar`);
-  }
-
-  const ctx = getContext();
-  if (ctx.state === 'suspended') await ctx.resume();
-
-  if (micStream) attach(micStream, 'mic');
-  if (systemStream) attach(systemStream, 'system');
-
-  running = true;
-  el.stop.disabled = false;
-  el.recBanner.hidden = false;
-  window.mas.setRecordingState(true);
-  startTimer();
+function setRecordingUi(value) {
+  el.recBanner.hidden = !value;
+  el.stop.disabled = !value;
+  el.start.classList.toggle('recording', value);
+  el.start.classList.toggle('primary', !value);
+  el.start.setAttribute('aria-pressed', String(value));
+  el.startLabel.textContent = value ? 'Остановить · 00:00' : 'Новая запись';
+  el.title.disabled = value;
+  el.model.disabled = value;
+  el.micDevice.disabled = value;
 }
 
-function renderTranscript(segments) {
-  if (!segments || !segments.length) {
-    el.transcript.innerHTML = '<p class="empty">Речь не распознана.</p>';
-    return;
+async function start() {
+  if (running || starting) return;
+  starting = true;
+  el.start.disabled = true;
+  log('Запуск захвата');
+  let micStream = null;
+  let systemStream = null;
+  try {
+    try {
+      micStream = await getMicStream();
+      log(`Микрофон: ${micStream.getAudioTracks()[0]?.label || 'без имени'}`);
+      await listMics();
+    } catch (error) {
+      log(`ОШИБКА микрофона: ${error.message}`);
+    }
+    try {
+      systemStream = await getSystemStream();
+      const track = systemStream.getAudioTracks()[0];
+      if (!track) {
+        log('ОШИБКА: системный поток без звуковой дорожки');
+        for (const item of systemStream.getTracks()) item.stop();
+        systemStream = null;
+      } else {
+        log(`Системный звук: ${track.label || 'без имени'}`);
+      }
+    } catch (error) {
+      log(`ОШИБКА системного звука: ${error.message}`);
+    }
+
+    // Без единого потока запись не начинается (REL-6): пользователь не
+    // должен думать, что встреча пишется, когда звука нет.
+    if (!micStream && !systemStream) {
+      toast('Запись не началась: нет доступа ни к микрофону, ни к системному звуку. Проверьте разрешения Windows.', 'err');
+      return;
+    }
+
+    const info = await window.mas.start({
+      sampleRate: SAMPLE_RATE,
+      modelId: el.model.value || defaultModelId,
+      title: el.title.value.trim(),
+    });
+    if (info.sidecarError) {
+      log(`Sidecar недоступен, пишем только WAV: ${info.sidecarError}`);
+      toast('Распознавание недоступно: звук пишется в файл, расшифровка будет позже.', 'err');
+    } else {
+      log(`Запись ${info.recordingId} создана в sidecar`);
+    }
+
+    const ctx = getContext();
+    if (ctx.state === 'suspended') await ctx.resume();
+    if (micStream) attach(micStream, 'mic');
+    if (systemStream) attach(systemStream, 'system');
+    setInfo('mic', micStream ? 'пишется' : 'нет доступа', !micStream);
+    setInfo('system', systemStream ? 'пишется' : 'нет доступа', !systemStream);
+
+    running = true;
+    setRecordingUi(true);
+    window.mas.setRecordingState(true);
+    startTimer();
+  } catch (error) {
+    log(`Запись не началась: ${error.message}`);
+    toast(`Запись не началась: ${error.message}`, 'err');
+    for (const stream of [micStream, systemStream]) {
+      if (stream) for (const track of stream.getTracks()) track.stop();
+    }
+  } finally {
+    starting = false;
+    el.start.disabled = false;
+    // Фокус остаётся на кнопке записи: она теперь «Остановить».
+    if (document.activeElement === document.body) el.start.focus();
   }
-  el.transcript.innerHTML = segments
-    .map((segment) => {
-      const who = segment.channel === 'mic' ? 'Вы' : 'Собеседник';
-      return `<div class="segment ${segment.channel}">
-        <span class="who">${who}</span>
-        <span class="time">${formatDuration(segment.start)}</span>
-        <span class="text">${escapeHtml(segment.text)}</span>
-      </div>`;
-    })
-    .join('');
+}
+
+async function stop() {
+  if (!running) return;
+  running = false;
+  el.stop.disabled = true;
+  el.start.disabled = true;
+  stopTimer();
+  if (autoStopId) clearTimeout(autoStopId);
+  try {
+    for (const [name, node] of Object.entries(channels)) {
+      node.processor.disconnect();
+      node.mute.disconnect();
+      node.source.disconnect();
+      for (const track of node.stream.getTracks()) track.stop();
+      setLevel(name, 0);
+      delete channels[name];
+    }
+    if (sharedCtx && sharedCtx.state !== 'closed') {
+      await sharedCtx.close();
+      sharedCtx = null;
+    }
+    setRecordingUi(false);
+    window.mas.setRecordingState(false);
+
+    const result = await window.mas.stop();
+    for (const [name, data] of Object.entries(result.channels || {})) {
+      const drift = data.wallSeconds ? data.seconds - data.wallSeconds : 0;
+      log(`${name}: ${data.seconds.toFixed(2)} с, ${data.chunks} кадров, дрейф ${(drift * 1000).toFixed(0)} мс`);
+    }
+    if (result.transcriptionError) {
+      log(`Ошибка расшифровки: ${result.transcriptionError}`);
+      toast(`Запись сохранена, но расшифровка не запущена: ${result.transcriptionError}`, 'err');
+    } else if (result.transcription) {
+      log(`Встреча сохранена, статус: ${statusLabel(result.transcription.status)}`);
+    }
+    el.title.value = '';
+    await loadRecordings();
+    if (result.recordingId) {
+      await openRecording(result.recordingId);
+      watchProcessing(result.recordingId);
+    }
+  } catch (error) {
+    log(`Остановка: ${error.message}`);
+    toast(`Ошибка остановки: ${error.message}. Звук сохранён в папке recordings.`, 'err');
+    setRecordingUi(false);
+    window.mas.setRecordingState(false);
+  } finally {
+    el.start.disabled = false;
+  }
+}
+
+function toggleRecording() {
+  if (running) stop();
+  else start();
 }
 
 // --- Markdown ---
@@ -429,7 +636,6 @@ function renderMarkdown(markdown) {
   const out = [];
   let list = null;
   let table = null;
-
   const flushList = () => {
     if (!list) return;
     out.push(`<${list.tag}>${list.items.map((item) => `<li>${inlineMarkdown(item)}</li>`).join('')}</${list.tag}>`);
@@ -440,9 +646,7 @@ function renderMarkdown(markdown) {
       table = null;
       return;
     }
-    const rows = table.rows.filter(
-      (cells) => !cells.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s/g, ''))),
-    );
+    const rows = table.rows.filter((cells) => !cells.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s/g, ''))));
     if (!rows.length) {
       table = null;
       return;
@@ -451,9 +655,7 @@ function renderMarkdown(markdown) {
     const body = rows.slice(1);
     out.push(
       `<table><thead><tr>${head.map((cell) => `<th>${inlineMarkdown(cell)}</th>`).join('')}</tr></thead>` +
-        `<tbody>${body
-          .map((cells) => `<tr>${cells.map((cell) => `<td>${inlineMarkdown(cell)}</td>`).join('')}</tr>`)
-          .join('')}</tbody></table>`,
+        `<tbody>${body.map((cells) => `<tr>${cells.map((cell) => `<td>${inlineMarkdown(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>`,
     );
     table = null;
   };
@@ -461,13 +663,11 @@ function renderMarkdown(markdown) {
     flushList();
     flushTable();
   };
-
   for (const line of lines) {
     if (!line.trim()) {
       flushAll();
       continue;
     }
-
     const heading = line.match(/^(#{1,4})\s+(.*)$/);
     if (heading) {
       flushAll();
@@ -475,7 +675,6 @@ function renderMarkdown(markdown) {
       out.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
       continue;
     }
-
     if (/^\s*\|.*\|\s*$/.test(line)) {
       flushList();
       const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
@@ -483,7 +682,6 @@ function renderMarkdown(markdown) {
       table.rows.push(cells);
       continue;
     }
-
     const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
     if (bullet) {
       flushTable();
@@ -494,7 +692,6 @@ function renderMarkdown(markdown) {
       list.items.push(bullet[1]);
       continue;
     }
-
     const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
     if (ordered) {
       flushTable();
@@ -505,13 +702,11 @@ function renderMarkdown(markdown) {
       list.items.push(ordered[1]);
       continue;
     }
-
     if (line.startsWith('>')) {
       flushAll();
       out.push(`<blockquote>${inlineMarkdown(line.replace(/^>\s?/, ''))}</blockquote>`);
       continue;
     }
-
     flushAll();
     out.push(`<p>${inlineMarkdown(line)}</p>`);
   }
@@ -519,169 +714,141 @@ function renderMarkdown(markdown) {
   return out.join('');
 }
 
-// --- Остановка ---
+// --- Список встреч ---
 
-async function stop() {
-  if (!running) return;
-  running = false;
-  el.stop.disabled = true;
-  stopTimer();
-  if (autoStopId) clearTimeout(autoStopId);
-
-  for (const [name, node] of Object.entries(channels)) {
-    node.processor.disconnect();
-    node.mute.disconnect();
-    node.source.disconnect();
-    for (const track of node.stream.getTracks()) track.stop();
-    setLevel(name, 0);
-    delete channels[name];
-  }
-
-  if (sharedCtx && sharedCtx.state !== 'closed') {
-    await sharedCtx.close();
-    sharedCtx = null;
-  }
-
-  el.recBanner.hidden = true;
-  window.mas.setRecordingState(false);
-  el.actionStatus.textContent = 'остановка…';
-
-  const result = await window.mas.stop();
-
-  for (const [name, data] of Object.entries(result.channels)) {
-    const drift = data.wallSeconds ? data.seconds - data.wallSeconds : 0;
-    log(
-      `${name}: ${data.seconds.toFixed(2)} с, ${data.chunks} кадров, ` +
-        `дрейф ${(drift * 1000).toFixed(0)} мс`,
-    );
-    setInfo(name, `${data.seconds.toFixed(2)} с · ${(data.bytes / 1024).toFixed(0)} КБ`);
-  }
-
-  let statusText = '';
-  if (result.transcriptionError) {
-    log(`Ошибка расшифровки: ${result.transcriptionError}`);
-    statusText = `Ошибка расшифровки: ${result.transcriptionError}`;
-  } else if (result.transcription) {
-    const transcription = result.transcription;
-    if (transcription.status === 'processing' || transcription.status === 'transcribing') {
-      log('Расшифровка и заметки выполняются в фоне');
-      statusText = 'Расшифровка и заметки выполняются в фоне';
-    } else if (transcription.status === 'done') {
-      log(`Расшифровка готова: ${transcription.segments.length} сегментов`);
-      if (transcription.note_error) log(`Заметки не собраны: ${transcription.note_error}`);
-      statusText = 'Расшифровка готова';
-    } else {
-      log(`Расшифровка: ${transcription.status} — ${transcription.error || ''}`);
-      statusText = `Расшифровка: ${statusLabel(transcription.status)}`;
-    }
-  }
-
-  await loadRecordings();
-  if (result.recordingId) {
-    await openRecording(result.recordingId);
-    if (result.transcription?.status === 'processing' || result.transcription?.status === 'transcribing') {
-      watchProcessing(result.recordingId);
-    }
-  }
-  el.actionStatus.textContent = statusText;
-  el.start.disabled = false;
+function statusChip(status) {
+  const info = STATUS[status] || { label: status, kind: '' };
+  return `<span class="chip ${info.kind}">${escapeHtml(info.label)}</span>`;
 }
 
-/** Ждёт завершения фоновой обработки и обновляет карточку встречи. */
-async function watchProcessing(id) {
-  if (watching.has(id)) return;
-  watching.add(id);
-  try {
-    for (let tick = 0; tick < 3600; tick += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      const detail = await window.mas.getRecording(id);
-      if (detail.error) {
-        log(`Не удалось получить состояние встречи: ${detail.error}`);
-        return;
-      }
-      if (detail.status === 'done' || detail.status === 'failed') {
-        if (selectedId === id) {
-          renderDetail(detail);
-          el.actionStatus.textContent =
-            detail.status === 'done'
-              ? detail.note
-                ? 'Расшифровка и заметки готовы'
-                : 'Расшифровка готова, заметки не собраны'
-              : `Ошибка: ${detail.error || 'неизвестная'}`;
-        }
-        log(
-          detail.status === 'done'
-            ? `Фоновая обработка завершена: ${detail.segments.length} сегментов`
-            : `Фоновая обработка не удалась: ${detail.error || 'неизвестная ошибка'}`,
-        );
-        await loadRecordings(el.search.value.trim());
-        return;
-      }
-      if (tick % 5 === 0) await loadRecordings(el.search.value.trim());
-      if (tick % 15 === 0) {
-        log(`Обработка встречи: ${statusLabel(detail.status)}`);
-      }
-    }
-  } finally {
-    watching.delete(id);
-  }
+function sessionButton(item) {
+  const current = item.id === selectedId ? ' aria-current="true"' : '';
+  const source = item.source && item.source !== 'desktop' ? `<span class="chip src">${escapeHtml(SOURCES[item.source] || item.source)}</span>` : '';
+  const status = item.status === 'done' ? '' : statusChip(item.status);
+  const title = item.title || 'Без названия';
+  return `<button type="button" class="session" data-id="${escapeHtml(item.id)}"${current} title="${escapeHtml(title)}">
+      <span class="session-title">${escapeHtml(title)}</span>
+      <span class="session-meta">${escapeHtml(formatDate(item.started_at))}<span class="sep">·</span>${escapeHtml(formatDuration(item.duration))}${source}${status}</span>
+    </button>`;
 }
 
-// --- Встречи ---
-
-function recordingMeta(item) {
-  const date = new Date(item.started_at * 1000).toLocaleString('ru-RU');
-  const status = item.status === 'done' ? '' : ` · ${statusLabel(item.status)}`;
-  const note = item.has_note ? ' · есть заметки' : '';
-  return `${date} · ${formatDuration(item.duration)} · ${item.model_id || 'модель не указана'}${status}${note}`;
+function highlight(text, query) {
+  const safe = escapeHtml(text);
+  const words = query.split(/\s+/).filter((word) => word.length > 1).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!words.length) return safe;
+  return safe.replace(new RegExp(`(${words.join('|')})`, 'gi'), '<mark>$1</mark>');
 }
 
-async function loadRecordings(query = '') {
+async function loadRecordings(query = el.search.value.trim()) {
   if (query) {
     const found = await window.mas.search(query);
     if (found.error) {
-      el.recordings.innerHTML = `<p class="empty">${escapeHtml(found.error)}</p>`;
+      el.recordings.innerHTML = `<p class="empty-list">${escapeHtml(found.error)}</p>`;
       return;
     }
     if (!found.results.length) {
-      el.recordings.innerHTML = '<p class="empty">Ничего не найдено.</p>';
+      el.recordings.innerHTML = '<p class="empty-list">Ничего не найдено. Попробуйте другое слово.</p>';
       return;
     }
     el.recordings.innerHTML = found.results
-      .map(
-        (item) => `<div class="recording search-hit" data-id="${item.recording_id}">
-          <div class="rec-title">${escapeHtml(item.title || 'без названия')}</div>
-          <div class="rec-meta">${item.channel === 'mic' ? 'Вы' : 'Собеседник'} · ${formatDuration(item.start)}</div>
-          <div class="rec-text">${escapeHtml(item.text)}</div>
-        </div>`,
-      )
+      .map((item) => {
+        const who = item.channel === 'mic' ? 'Вы' : 'Собеседник';
+        const current = item.recording_id === selectedId ? ' aria-current="true"' : '';
+        return `<button type="button" class="session" data-id="${escapeHtml(item.recording_id)}"${current}>
+          <span class="session-title">${escapeHtml(item.title || 'Без названия')}</span>
+          <span class="session-meta">${item.started_at ? `${escapeHtml(formatDate(item.started_at))}<span class="sep">·</span>` : ''}${who} · ${formatDuration(item.start)}</span>
+          <span class="session-text">${highlight(item.text, query)}</span>
+        </button>`;
+      })
       .join('');
     return;
   }
 
   const payload = await window.mas.listRecordings();
   if (payload.error) {
-    el.recordings.innerHTML = `<p class="empty">${escapeHtml(payload.error)}</p>`;
+    el.recordings.innerHTML = `<p class="empty-list">Список недоступен: распознавание не отвечает.</p>`;
     return;
   }
+  recordingsCache = payload.recordings;
   if (!payload.recordings.length) {
-    el.recordings.innerHTML = '<p class="empty">Записей пока нет.</p>';
+    el.recordings.innerHTML = '<p class="empty-list">Записей пока нет. Нажмите «Новая запись» или Ctrl+Alt+R.</p>';
     return;
   }
-  el.recordings.innerHTML = payload.recordings
+  el.recordings.innerHTML = payload.recordings.map(sessionButton).join('');
+}
+
+function markSelected() {
+  for (const node of el.recordings.querySelectorAll('.session')) {
+    if (node.dataset.id === selectedId) node.setAttribute('aria-current', 'true');
+    else node.removeAttribute('aria-current');
+  }
+}
+
+el.recordings.addEventListener('click', (event) => {
+  const item = event.target.closest('.session[data-id]');
+  if (item) openRecording(item.dataset.id);
+});
+
+el.recordings.addEventListener('keydown', (event) => {
+  // Стрелки двигают фокус по списку: так быстрее, чем Tab.
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  const items = [...el.recordings.querySelectorAll('.session')];
+  const index = items.indexOf(document.activeElement);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = items[Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))];
+  next.focus();
+});
+
+// --- Карточка встречи ---
+
+function renderTranscript(detail) {
+  const segments = detail.segments || [];
+  if (ACTIVE.has(detail.status) && !segments.length) {
+    el.transcript.innerHTML = '<div class="skeleton" aria-hidden="true"><i></i><i></i><i></i></div><p class="skeleton-note">Текст появится после расшифровки.</p>';
+    return;
+  }
+  if (!segments.length) {
+    el.transcript.innerHTML =
+      detail.status === 'failed'
+        ? '<p class="empty-note">Расшифровки нет: обработка не удалась.</p>'
+        : '<p class="empty-note">Речь не найдена. Если звук был, проверьте уровень микрофона и расшифруйте заново.</p>';
+    return;
+  }
+  const names = speakerNames(detail);
+  el.transcript.innerHTML = segments
     .map(
-      (item) => `<div class="recording${item.id === selectedId ? ' selected' : ''}" data-id="${item.id}">
-        <div class="rec-title">${escapeHtml(item.title || 'без названия')}</div>
-        <div class="rec-meta">${escapeHtml(recordingMeta(item))}</div>
+      (segment) => `<div class="segment ${segment.channel === 'mic' ? 'mic' : 'system'}">
+        <span class="who">${escapeHtml(names[segment.channel] || segment.channel)}</span>
+        <span class="time">${formatDuration(segment.start)}</span>
+        <span class="text">${escapeHtml(segment.text)}</span>
       </div>`,
     )
     .join('');
 }
 
-function setActionsDisabled(value) {
-  for (const button of [el.noteGenerate, el.retranscribe, el.export, el.delete, el.rename]) {
-    button.disabled = value;
+function renderNote(detail) {
+  if (detail.note) {
+    el.note.innerHTML = renderMarkdown(detail.note);
+  } else if (ACTIVE.has(detail.status)) {
+    el.note.innerHTML = '<p class="empty-note">Заметки соберутся после расшифровки, если LLM настроена.</p>';
+  } else {
+    el.note.innerHTML = '<p class="empty-note">Заметок нет. Нажмите «Собрать заметки» или Ctrl+Enter.</p>';
   }
+}
+
+function renderMeta(detail) {
+  const parts = [
+    `<span>${escapeHtml(formatDate(detail.started_at))}</span>`,
+    `<span>${escapeHtml(formatDuration(detail.duration))}</span>`,
+  ];
+  if (detail.source && detail.source !== 'desktop') parts.push(`<span class="chip src">${escapeHtml(SOURCES[detail.source] || detail.source)}</span>`);
+  parts.push(statusChip(detail.status));
+  const model = modelsById.get(detail.model_id);
+  parts.push(`<span title="${escapeHtml(detail.model_id || '')}">${escapeHtml(model ? model.label : detail.model_id || 'модель не указана')}</span>`);
+  if (!detail.has_audio) parts.push('<span class="chip">аудио нет</span>');
+  if (detail.external_id) parts.push(`<span class="chip" title="Внешний идентификатор">${escapeHtml(detail.external_id)}</span>`);
+  el.detailMeta.innerHTML = parts.join('<span class="dot" aria-hidden="true">·</span>');
 }
 
 function renderDetail(detail) {
@@ -689,54 +856,88 @@ function renderDetail(detail) {
   selectedId = detail.id;
   el.detailEmpty.hidden = true;
   el.detail.hidden = false;
+  if (document.activeElement !== el.detailTitle) el.detailTitle.value = detail.title || '';
+  el.detailTitle.placeholder = 'Без названия';
+  el.rename.hidden = true;
+  renderMeta(detail);
+  renderNote(detail);
+  renderTranscript(detail);
 
-  el.detailTitle.value = detail.title || '';
-  const date = new Date(detail.started_at * 1000).toLocaleString('ru-RU');
-  el.detailMeta.textContent =
-    `${date} · ${formatDuration(detail.duration)} · ${detail.model_id || 'модель не указана'}` +
-    ` · ${statusLabel(detail.status)}` +
-    (detail.error ? ` · ${detail.error}` : '') +
-    (detail.has_audio ? ' · аудио сохранено' : ' · аудио нет');
-
-  if (detail.note) {
-    el.note.innerHTML = renderMarkdown(detail.note);
-  } else {
-    el.note.innerHTML = '<p class="empty">Заметок нет. Нажмите «Собрать заметки».</p>';
+  const active = ACTIVE.has(detail.status);
+  el.processing.hidden = !active || detail.status === 'recording';
+  if (active) {
+    const queued = detail.queue ? detail.queue.queued : 0;
+    el.processingTitle.textContent = detail.status === 'transcribing' ? 'Расшифровываем' : 'Ждём очереди';
+    el.processingText.textContent =
+      (queued > 1 ? `Впереди заданий: ${queued - 1}. ` : '') + 'Окно можно закрыть: MAS закончит в фоне и сохранит результат.';
   }
-  renderTranscript(detail.segments);
-  el.actionStatus.textContent = '';
+  el.failed.hidden = detail.status !== 'failed';
+  el.failedText.textContent = detail.error || 'Причина неизвестна. Подробности — в «Диагностике».';
+  el.speakersHint.hidden = detail.source === 'telephony';
+
+  const hasText = Boolean(detail.segments && detail.segments.length);
+  el.noteGenerate.disabled = actionBusy || !hasText || active;
+  el.noteGenerate.title = hasText ? '' : 'Сначала нужна расшифровка';
+  el.retranscribe.disabled = actionBusy || !detail.has_audio || active;
+  el.delete.disabled = actionBusy || detail.status === 'recording';
+  el.export.disabled = actionBusy;
+  markSelected();
 }
 
 async function openRecording(id) {
   const detail = await window.mas.getRecording(id);
   if (detail.error) {
-    log(`Не удалось открыть встречу: ${detail.error}`);
+    toast(`Не удалось открыть встречу: ${detail.error}`, 'err');
     return;
   }
+  setActionStatus('');
   renderDetail(detail);
-  await loadRecordings();
+  if (ACTIVE.has(detail.status) && detail.status !== 'recording') watchProcessing(id);
 }
 
-el.recordings.addEventListener('click', (event) => {
-  const item = event.target.closest('.recording[data-id]');
-  if (item) openRecording(item.dataset.id);
-});
+/** Следит за фоновой обработкой и обновляет карточку и список. */
+async function watchProcessing(id) {
+  if (watching.has(id)) return;
+  watching.add(id);
+  try {
+    for (let tick = 0; tick < 7200; tick += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const detail = await window.mas.getRecording(id);
+      if (detail.error) return;
+      if (selectedId === id) renderDetail(detail);
+      if (!ACTIVE.has(detail.status)) {
+        if (detail.status === 'done') {
+          toast(detail.note ? 'Расшифровка и заметки готовы' : 'Расшифровка готова', 'ok');
+          log(`Обработка завершена: ${detail.segments.length} сегментов`);
+        } else {
+          toast(`Обработка не удалась: ${detail.error || 'неизвестная ошибка'}`, 'err');
+          log(`Обработка не удалась: ${detail.error || 'неизвестная ошибка'}`);
+        }
+        await loadRecordings();
+        return;
+      }
+      if (tick % 5 === 0) await loadRecordings();
+    }
+  } finally {
+    watching.delete(id);
+  }
+}
 
-// --- Действия с встречей ---
+// --- Действия ---
 
 async function runAction(label, action) {
-  if (actionBusy) return;
+  if (actionBusy || !selectedId) return;
   actionBusy = true;
-  setActionsDisabled(true);
-  el.actionStatus.textContent = label;
+  for (const button of [el.noteGenerate, el.retranscribe, el.export, el.delete]) button.disabled = true;
+  setActionStatus(label);
   try {
     await action();
   } catch (error) {
-    el.actionStatus.textContent = `Ошибка: ${error.message}`;
-    log(`${label}: ${error.message}`);
+    setActionStatus(`Ошибка: ${error.message}`, true);
+    log(`${label} ${error.message}`);
   } finally {
     actionBusy = false;
-    setActionsDisabled(false);
+    if (currentDetail) renderDetail(currentDetail);
   }
 }
 
@@ -744,58 +945,95 @@ el.noteGenerate.addEventListener('click', () =>
   runAction('LLM собирает заметки…', async () => {
     const result = await window.mas.generateNote(selectedId);
     if (result.error) throw new Error(result.error);
-    el.note.innerHTML = renderMarkdown(result.note);
-    el.actionStatus.textContent = `Заметки собраны моделью ${result.model}`;
+    currentDetail = { ...currentDetail, note: result.note };
+    setActionStatus(`Заметки собраны моделью ${result.model}`);
     log(`Заметки собраны: ${result.model}`);
     await loadRecordings();
   }),
 );
 
-el.retranscribe.addEventListener('click', () =>
-  runAction('Повторная расшифровка…', async () => {
-    const result = await window.mas.retranscribe(selectedId, el.model.value);
+el.retranscribe.addEventListener('click', () => {
+  if (!modelsPayload) return;
+  fillModelSelect(el.retranscribeModel, modelsPayload, currentDetail?.model_id || defaultModelId);
+  openModal(el.retranscribeDialog, el.retranscribeModel);
+});
+
+el.retranscribeConfirm.addEventListener('click', () => {
+  const modelId = el.retranscribeModel.value;
+  closeModal(el.retranscribeDialog);
+  runAction('Ставим в очередь…', async () => {
+    const result = await window.mas.retranscribe(selectedId, modelId);
     if (result.error) throw new Error(result.error);
+    setActionStatus('Повторная расшифровка в очереди');
     const detail = await window.mas.getRecording(selectedId);
-    if (!detail.error) renderDetail(detail);
-    el.actionStatus.textContent = `Расшифровано заново: ${result.segments.length} сегментов`;
-    log(`Повторная расшифровка: ${result.segments.length} сегментов`);
+    if (!detail.error) currentDetail = detail;
+    watchProcessing(selectedId);
     await loadRecordings();
-  }),
-);
+  });
+});
+
+el.failedRetry.addEventListener('click', () => el.retranscribe.click());
 
 el.export.addEventListener('click', async () => {
+  if (!selectedId) return;
   const result = await window.mas.exportRecording(selectedId);
   if (result.error) {
-    el.actionStatus.textContent = `Ошибка экспорта: ${result.error}`;
+    setActionStatus(`Ошибка экспорта: ${result.error}`, true);
     return;
   }
   if (result.canceled) return;
-  el.actionStatus.textContent = `Экспортировано: ${result.path}`;
+  toast(`Сохранено: ${result.path}`, 'ok');
   log(`Экспорт: ${result.path}`);
 });
 
-el.rename.addEventListener('click', () =>
-  runAction('Сохранение названия…', async () => {
-    const result = await window.mas.renameRecording(selectedId, el.detailTitle.value);
-    if (result.error) throw new Error(result.error);
-    el.actionStatus.textContent = 'Название сохранено';
-    await loadRecordings();
-  }),
-);
-
-el.delete.addEventListener('click', async () => {
-  if (!window.confirm('Удалить встречу, расшифровку и заметки? Аудио будет удалено.')) return;
-  const result = await window.mas.deleteRecording(selectedId);
+async function saveTitle() {
+  if (!selectedId || !currentDetail) return;
+  const title = el.detailTitle.value.trim();
+  if (title === (currentDetail.title || '')) return;
+  const result = await window.mas.renameRecording(selectedId, title);
   if (result.error) {
-    el.actionStatus.textContent = `Ошибка удаления: ${result.error}`;
+    setActionStatus(`Название не сохранено: ${result.error}`, true);
     return;
   }
-  log(`Удалена встреча ${selectedId}`);
+  currentDetail = { ...currentDetail, title };
+  setActionStatus('Название сохранено');
+  await loadRecordings();
+}
+
+el.detailTitle.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    el.detailTitle.blur();
+  } else if (event.key === 'Escape') {
+    el.detailTitle.value = currentDetail?.title || '';
+    el.detailTitle.blur();
+  }
+});
+el.detailTitle.addEventListener('blur', saveTitle);
+el.rename.addEventListener('click', saveTitle);
+
+el.delete.addEventListener('click', () => {
+  const title = currentDetail?.title || 'Без названия';
+  el.deleteText.textContent = `«${title}»: расшифровка, заметки и аудио будут удалены с этого компьютера. Отменить удаление нельзя.`;
+  openModal(el.deleteDialog, el.deleteDialog.querySelector('[data-close].btn'));
+});
+
+el.deleteConfirm.addEventListener('click', async () => {
+  closeModal(el.deleteDialog);
+  const id = selectedId;
+  const result = await window.mas.deleteRecording(id);
+  if (result.error) {
+    setActionStatus(`Ошибка удаления: ${result.error}`, true);
+    return;
+  }
+  log(`Удалена встреча ${id}`);
+  toast('Встреча удалена', 'ok');
   selectedId = null;
   currentDetail = null;
   el.detail.hidden = true;
   el.detailEmpty.hidden = false;
   await loadRecordings();
+  el.search.focus();
 });
 
 // --- Настройки ---
@@ -806,9 +1044,7 @@ const LLM_PRESETS = {
 };
 
 function detectPreset(base) {
-  for (const [key, preset] of Object.entries(LLM_PRESETS)) {
-    if (preset.base === base) return key;
-  }
+  for (const [key, preset] of Object.entries(LLM_PRESETS)) if (preset.base === base) return key;
   return '';
 }
 
@@ -820,89 +1056,143 @@ el.llmPreset.addEventListener('change', () => {
 });
 
 async function loadConfig() {
-  const config = await window.mas.getConfig();
-  settingsState = config;
-  return config;
+  settingsState = await window.mas.getConfig();
+  return settingsState;
 }
 
-el.settingsOpen.addEventListener('click', async () => {
+async function openSettings() {
   const config = await loadConfig();
   el.llmBase.value = config.settings.llmBaseUrl || '';
   el.llmModel.value = config.settings.llmModel || '';
   el.llmPreset.value = detectPreset(el.llmBase.value);
   el.llmKey.value = '';
-  el.llmKey.placeholder = config.hasKeys.llm ? 'ключ сохранён (оставьте пустым)' : 'ключ не задан';
+  el.llmKey.placeholder = config.hasKeys.llm ? 'ключ сохранён — оставьте пустым' : 'ключ не задан';
   el.asrBase.value = config.settings.asrBaseUrl || '';
   el.asrKey.value = '';
-  el.asrKey.placeholder = config.hasKeys.asr ? 'ключ сохранён (оставьте пустым)' : 'обычно не нужен';
+  el.asrKey.placeholder = config.hasKeys.asr ? 'ключ сохранён — оставьте пустым' : 'обычно не нужен';
   el.autoStart.checked = config.settings.autoStart !== false;
   el.keepModel.checked = config.settings.keepModel !== false;
   el.settingsStatus.textContent = config.runtime
-    ? `LLM: ${config.runtime.llm.configured ? config.runtime.llm.model : 'ключ не задан'} · данные: ${config.dataDir}`
-    : 'sidecar недоступен';
-  el.settings.showModal();
-});
+    ? `Заметки: ${config.runtime.llm.configured ? config.runtime.llm.model : 'ключ не задан'}`
+    : 'Распознавание не отвечает: настройки применятся после перезапуска.';
+  openModal(el.settings, el.llmPreset);
+}
 
-el.settingsCancel.addEventListener('click', () => el.settings.close());
+el.settingsOpen.addEventListener('click', openSettings);
+el.emptySettings.addEventListener('click', openSettings);
 el.settingsData.addEventListener('click', () => window.mas.openDataDir());
 el.settingsExport.addEventListener('click', () => window.mas.openExportDir());
 
 el.settingsSave.addEventListener('click', async () => {
   const patch = {
-    llmBaseUrl: el.llmBase.value,
-    llmModel: el.llmModel.value,
-    asrBaseUrl: el.asrBase.value,
+    llmBaseUrl: el.llmBase.value.trim(),
+    llmModel: el.llmModel.value.trim(),
+    asrBaseUrl: el.asrBase.value.trim(),
     autoStart: el.autoStart.checked,
     keepModel: el.keepModel.checked,
   };
+  if (patch.llmBaseUrl && !/^https?:\/\//i.test(patch.llmBaseUrl)) {
+    el.settingsStatus.textContent = 'Адрес API должен начинаться с http:// или https://';
+    el.llmBase.focus();
+    return;
+  }
   if (el.llmKey.value) patch.llmApiKey = el.llmKey.value;
   else if (settingsState?.hasKeys.llm) patch.llmApiKey = '***';
   if (el.asrKey.value) patch.asrApiKey = el.asrKey.value;
   else if (settingsState?.hasKeys.asr) patch.asrApiKey = '***';
 
-  el.settingsStatus.textContent = 'Сохранение и перезапуск sidecar…';
-  const saved = await window.mas.setConfig(patch);
-  if (saved.error) {
-    el.settingsStatus.textContent = `Ошибка: ${saved.error}`;
+  if (running) {
+    el.settingsStatus.textContent = 'Идёт запись. Сохраните настройки после остановки: распознавание перезапускается.';
     return;
   }
-  const info = await window.mas.sidecarRestart();
-  renderSidecar(info);
-  if (info.ready) {
-    await loadModels();
-    await loadConfig();
-    el.settingsStatus.textContent = 'Сохранено. Sidecar перезапущен.';
-    setTimeout(() => el.settings.close(), 800);
-  } else {
-    el.settingsStatus.textContent = `Sidecar не стартовал: ${info.error || 'неизвестная ошибка'}`;
+  el.settingsSave.disabled = true;
+  el.settingsStatus.textContent = 'Сохраняем и перезапускаем распознавание…';
+  try {
+    const saved = await window.mas.setConfig(patch);
+    if (saved.error) {
+      el.settingsStatus.textContent = `Ошибка: ${saved.error}`;
+      return;
+    }
+    const info = await window.mas.sidecarRestart();
+    renderSidecar(info);
+    if (info.ready) {
+      await loadModels();
+      await loadConfig();
+      closeModal(el.settings);
+      toast('Настройки сохранены', 'ok');
+    } else {
+      el.settingsStatus.textContent = `Распознавание не запустилось: ${info.error || 'неизвестная ошибка'}`;
+    }
+  } finally {
+    el.settingsSave.disabled = false;
   }
 });
 
+// --- Интеграции ---
+
+async function openIntegrations() {
+  el.integrationsStatus.textContent = '';
+  const info = (await window.mas.apiInfo?.()) || {};
+  el.apiUrl.textContent = info.url || 'распознавание не запущено';
+  el.tokenPath.textContent = info.tokenPath || '—';
+  el.audiosocketAddr.textContent = info.audiosocket || 'выключен';
+  openModal(el.integrations, el.copyUrl);
+}
+
+el.integrationsOpen.addEventListener('click', openIntegrations);
+el.emptyIntegrations.addEventListener('click', openIntegrations);
+el.copyUrl.addEventListener('click', async () => {
+  const ok = await window.mas.copyText?.(el.apiUrl.textContent);
+  el.integrationsStatus.textContent = ok ? 'Адрес скопирован' : 'Не удалось скопировать';
+});
+el.copyToken.addEventListener('click', async () => {
+  const ok = await window.mas.copyToken?.();
+  el.integrationsStatus.textContent = ok
+    ? 'Токен скопирован. Не отправляйте его в чаты: он даёт полный доступ.'
+    : 'Токена нет: запустите распознавание.';
+});
+
+// --- Диагностика ---
+
+el.diagOpen.addEventListener('click', () => openModal(el.diag, el.log));
+el.openLog.addEventListener('click', () => window.mas.openLog?.());
+
 // --- События ---
 
-el.start.addEventListener('click', start);
+el.start.addEventListener('click', toggleRecording);
+el.emptyStart.addEventListener('click', () => start());
 el.stop.addEventListener('click', stop);
 el.model.addEventListener('change', updateModelHint);
 el.reloadModels.addEventListener('click', loadModels);
-el.refresh.addEventListener('click', () => loadRecordings(el.search.value.trim()));
+el.refresh.addEventListener('click', () => loadRecordings());
 el.openData.addEventListener('click', () => window.mas.openDataDir());
 
 let searchTimer = null;
 el.search.addEventListener('input', () => {
   if (searchTimer) clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => loadRecordings(el.search.value.trim()), 300);
+  searchTimer = setTimeout(() => loadRecordings(), 250);
+});
+el.search.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && el.search.value) {
+    el.search.value = '';
+    loadRecordings();
+  } else if (event.key === 'ArrowDown') {
+    const first = el.recordings.querySelector('.session');
+    if (first) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 });
 
-window.mas.onToggle(() => {
-  if (running) stop();
-  else start();
-});
+window.mas.onToggle(toggleRecording);
 
 window.mas.onSidecarStatus((info) => {
   renderSidecar(info);
   if (info.ready) {
     loadModels();
     loadConfig();
+    loadRecordings();
   }
 });
 
@@ -933,6 +1223,7 @@ window.mas.onAutoTest(async (options = {}) => {
     await loadRecordings();
     await loadConfig();
   } else {
+    el.recordings.innerHTML = '<p class="empty-list">Распознавание запускается. Запись уже работает.</p>';
     log('Sidecar не готов. Модели и расшифровка недоступны, запись WAV работает.');
   }
 })();

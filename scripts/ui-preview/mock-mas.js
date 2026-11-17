@@ -38,6 +38,20 @@
       has_audio: true,
     },
     {
+      id: 'e5f6a1b2c3d4',
+      title: 'Входящий +7 900 123-45-67',
+      started_at: now - 3600 * 5,
+      duration: 212,
+      status: 'done',
+      model_id: 'gigaam-v3-e2e-ctc',
+      error: null,
+      has_note: true,
+      has_audio: true,
+      source: 'telephony',
+      external_id: 'ast-1763400000.42',
+      speakers: { mic: 'Оператор', system: 'Клиент' },
+    },
+    {
       id: 'c3d4e5f6a1b2',
       title: '',
       started_at: now - 3600 * 50,
@@ -122,6 +136,9 @@
         channels: { mic: { seconds: item.duration }, system: { seconds: item.duration } },
         segments: item.status === 'done' ? segments : [],
         note: item.has_note ? note : null,
+        source: item.source || 'desktop',
+        speakers: item.speakers || {},
+        queue: { queued: item.status === 'done' ? 0 : 2, running: 1 },
       };
     },
     deleteRecording: async (id) => ({ deleted: id }),
@@ -146,7 +163,9 @@
     quit: async () => {},
     onAutoTest: () => {},
     // Новые методы моста (ADR 0016+). Старый интерфейс их не вызывает.
-    apiInfo: async () => ({ url: 'http://127.0.0.1:8765', tokenPath: 'C:\\Users\\user\\AppData\\Roaming\\MAS\\data\\api-token' }),
+    apiInfo: async () => ({ url: 'http://127.0.0.1:8765', tokenPath: 'C:\\Users\\user\\AppData\\Roaming\\MAS\\data\\api-token', audiosocket: 'tcp://127.0.0.1:9092' }),
     copyText: async () => true,
+    copyToken: async () => true,
+    openLog: async () => {},
   };
 })();

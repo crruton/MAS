@@ -12,6 +12,7 @@ const {
   dialog,
   powerSaveBlocker,
   shell,
+  clipboard,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -195,8 +196,8 @@ function makeCircleIcon(color) {
 }
 
 const ICONS = {
-  idle: makeCircleIcon([61, 220, 132]),
-  recording: makeCircleIcon([255, 92, 92]),
+  idle: makeCircleIcon([47, 210, 122]),
+  recording: makeCircleIcon([248, 113, 113]),
 };
 
 function trayMenu() {
@@ -297,7 +298,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'MAS',
-    backgroundColor: '#080b09',
+    backgroundColor: '#0f1117',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -575,6 +576,26 @@ ipcMain.handle('app:openExportDir', async () => {
   fs.mkdirSync(EXPORT_DIR, { recursive: true });
   return shell.openPath(EXPORT_DIR);
 });
+
+// --- IPC: интеграции (ADR 0017) ---
+// Токен не уходит в окно: копирование идёт в главном процессе.
+ipcMain.handle('app:apiInfo', async () => ({
+  url: sidecar && sidecar.ready ? sidecar.baseUrl : null,
+  tokenPath: path.join(sidecar ? sidecar.dataPath : DATA_DIR, 'api-token'),
+  audiosocket: sidecar && sidecar.audiosocket ? `tcp://${sidecar.audiosocket}` : null,
+}));
+ipcMain.handle('app:copyToken', async () => {
+  const token = sidecar ? sidecar.readToken() : null;
+  if (!token) return false;
+  clipboard.writeText(token);
+  return true;
+});
+ipcMain.handle('app:copyText', async (_event, text) => {
+  if (typeof text !== 'string' || text.length > 2000) return false;
+  clipboard.writeText(text);
+  return true;
+});
+ipcMain.handle('app:openLog', async () => shell.openPath(LOG_FILE));
 
 ipcMain.handle('app:quit', () => {
   isQuitting = true;

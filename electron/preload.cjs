@@ -36,6 +36,12 @@ contextBridge.exposeInMainWorld('mas', {
   openDataDir: () => ipcRenderer.invoke('app:openDataDir'),
   openExportDir: () => ipcRenderer.invoke('app:openExportDir'),
 
+  // Интеграции: адрес API и токен. Значение токена в окно не передаётся.
+  apiInfo: () => ipcRenderer.invoke('app:apiInfo'),
+  copyToken: () => ipcRenderer.invoke('app:copyToken'),
+  copyText: (text) => ipcRenderer.invoke('app:copyText', text),
+  openLog: () => ipcRenderer.invoke('app:openLog'),
+
   quit: () => ipcRenderer.invoke('app:quit'),
   onAutoTest: (cb) => ipcRenderer.on('app:auto-test', (_e, options) => cb(options || {})),
 });

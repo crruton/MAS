@@ -160,13 +160,13 @@ def test_to_markdown_contains_note_and_transcript():
 def test_store_migrations_and_reopen(tmp_path):
     path = tmp_path / "mas.db"
     store = Store(path, tmp_path / "audio")
-    assert store.schema_version == 3
+    assert store.schema_version == 4
     recording = store.create_recording("Миграции", "small")
     store.save_note(recording.id, "заметка")
     store.close()
 
     reopened = Store(path, tmp_path / "audio")
-    assert reopened.schema_version == 3
+    assert reopened.schema_version == 4
     assert reopened.get_recording(recording.id) is not None
     assert reopened.get_note(recording.id) == "заметка"
     reopened.close()

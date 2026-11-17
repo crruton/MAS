@@ -895,6 +895,23 @@ async function openRecording(id) {
   if (ACTIVE.has(detail.status) && detail.status !== 'recording') watchProcessing(id);
 }
 
+/** Системное уведомление, если окно скрыто или не в фокусе (UX-16). */
+function notifySystem(detail) {
+  if (document.hasFocus() || typeof Notification === 'undefined') return;
+  try {
+    const note = new Notification('MAS: расшифровка готова', {
+      body: detail.title || 'Без названия',
+      silent: true,
+    });
+    note.onclick = () => {
+      window.focus();
+      openRecording(detail.id);
+    };
+  } catch {
+    // Уведомления выключены в системе: тост в окне остаётся.
+  }
+}
+
 /** Следит за фоновой обработкой и обновляет карточку и список. */
 async function watchProcessing(id) {
   if (watching.has(id)) return;
@@ -908,6 +925,7 @@ async function watchProcessing(id) {
       if (!ACTIVE.has(detail.status)) {
         if (detail.status === 'done') {
           toast(detail.note ? 'Расшифровка и заметки готовы' : 'Расшифровка готова', 'ok');
+          notifySystem(detail);
           log(`Обработка завершена: ${detail.segments.length} сегментов`);
         } else {
           toast(`Обработка не удалась: ${detail.error || 'неизвестная ошибка'}`, 'err');

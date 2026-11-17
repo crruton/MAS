@@ -32,6 +32,8 @@
 - `Idempotency-Key` для `POST /api/v2/recordings` и `POST /api/v2/calls`.
 - Ошибки v2 в формате `application/problem+json`.
 - Сжатые форматы (MP3, OGG, WebM, M4A, FLAC) через `ffmpeg`, если он в PATH.
+- События старше 30 дней удаляются раз в сутки, кроме ожидающих доставки.
+- Системное уведомление о готовой расшифровке, если окно не в фокусе.
 - Рецепты телефонии `deploy/telephony/`: Asterisk MixMonitor и
   `mas-upload.sh`, мост ARI, шлюз облачной АТС. Документ `docs/TELEPHONY.md`.
 - Схема OpenAPI `docs/openapi-v2.json`, команда `npm run api:schema`.

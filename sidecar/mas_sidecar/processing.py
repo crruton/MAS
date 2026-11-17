@@ -65,6 +65,7 @@ class Processor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.current_job: str | None = None
+        self._last_prune = 0.0
 
     # --- Поток ---
 
@@ -81,8 +82,20 @@ class Processor:
     def wake(self) -> None:
         self._wake.set()
 
+    def maintenance(self, now: float | None = None) -> int:
+        """Раз в сутки удаляет события старше 30 дней (API-15)."""
+        now = now if now is not None else time.time()
+        if now - self._last_prune < 86400:
+            return 0
+        self._last_prune = now
+        return self.store.prune_events()
+
     def _loop(self) -> None:
         while not self._stop.is_set():
+            try:
+                self.maintenance()
+            except Exception:  # noqa: BLE001 — обслуживание не роняет очередь
+                traceback.print_exc()
             worked = False
             try:
                 worked = self.run_once()

@@ -690,3 +690,19 @@ def test_stop_without_audio_fails_cleanly(client):
     created = client.post("/recordings", json={"model_id": DEFAULT_MODEL_ID}).json()
     stopped = client.post(f"/recordings/{created['id']}/stop").json()
     assert stopped["status"] == "failed"
+
+
+def test_prune_events_keeps_pending_deliveries(client):
+    store = client.app.state.store
+    old = store.add_event("ping", {"n": 1})
+    kept = store.add_event("ping", {"n": 2})
+    hook = store.create_webhook("http://127.0.0.1:9/x", ["ping"])
+    store.enqueue_deliveries(kept["seq"], "ping")
+    store._conn.execute("UPDATE events SET created_at = 0")
+    store._conn.commit()
+    processor = client.app.state.processor
+    assert processor.maintenance(now=10**10) == 1
+    assert processor.maintenance(now=10**10 + 1) == 0  # не чаще раза в сутки
+    assert store.get_event(old["seq"]) is None
+    assert store.get_event(kept["seq"]) is not None
+    assert hook["id"]

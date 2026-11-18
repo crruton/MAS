@@ -36,6 +36,17 @@ const scale = Number(opt('scale', '1'));
 mkdirSync(out, { recursive: true });
 
 const mock = readFileSync(path.join(here, 'mock-mas.js'), 'utf8');
+// Данные для экранов справки и QR: настоящие страницы и настоящий QR-код.
+const helpDir = path.join(root, 'docs', 'user-guide');
+const help = {};
+for (const name of ['README.md', '02-recording.md']) help[name] = readFileSync(path.join(helpDir, name), 'utf8');
+let qr = '';
+try {
+  qr = await require('qrcode').toDataURL('https://mas.example.ts.net/app/#token=mas_demo_preview_only', { margin: 2, width: 280 });
+} catch {
+  qr = '';
+}
+const extras = `window.__HELP__ = ${JSON.stringify(help)}; window.__QR__ = ${JSON.stringify(qr)};`;
 const page = pathToFileURL(path.join(root, 'renderer', 'index.html')).href;
 
 const shots = [
@@ -52,6 +63,11 @@ const shots = [
   { name: 'desktop-failed', state: 'list', width: 1440, height: 900, select: 'c3d4e5f6a1b2' },
   { name: 'desktop-integrations', state: 'detail', width: 1440, height: 900, action: 'integrations' },
   { name: 'desktop-delete', state: 'detail', width: 1440, height: 900, action: 'delete' },
+  { name: 'desktop-live', state: 'detail', width: 1440, height: 900, action: 'record', live: true },
+  { name: 'desktop-trash', state: 'detail', width: 1440, height: 900, action: 'trash' },
+  { name: 'desktop-help', state: 'detail', width: 1440, height: 900, action: 'help' },
+  { name: 'desktop-qr', state: 'detail', width: 1440, height: 900, action: 'qr' },
+  { name: 'desktop-onboarding', state: 'empty', width: 1440, height: 900, onboarding: true },
 ];
 
 const browser = await playwright.chromium.launch({
@@ -67,8 +83,8 @@ for (const shot of shots) {
   tab.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text());
   });
-  await tab.addInitScript({ content: mock });
-  await tab.goto(`${page}?state=${shot.state}`);
+  await tab.addInitScript({ content: mock + extras + (shot.onboarding ? '' : "try { localStorage.setItem('mas.onboarded', '1'); } catch {}") });
+  await tab.goto(`${page}?state=${shot.state}${shot.live ? '&live=1' : ''}`);
   await tab.waitForTimeout(500);
   const select = shot.select || (await tab.evaluate(() => window.__MAS_PREVIEW__?.select));
   if (select) {
@@ -89,7 +105,22 @@ for (const shot of shots) {
   }
   if (shot.action === 'record') {
     await tab.locator('#start').click();
-    await tab.waitForTimeout(1500);
+    await tab.waitForTimeout(shot.live ? 3000 : 1500);
+  }
+  if (shot.action === 'trash') {
+    await tab.locator('#trash-open').click();
+    await tab.waitForTimeout(300);
+  }
+  if (shot.action === 'help') {
+    await tab.locator('#help-open').click();
+    await tab.waitForTimeout(300);
+  }
+  if (shot.action === 'qr') {
+    await tab.locator('#integrations-open').click();
+    await tab.waitForTimeout(200);
+    await tab.locator('#phone-url').fill('https://mas.example.ts.net');
+    await tab.locator('#phone-pair').click();
+    await tab.waitForTimeout(400);
   }
   if (shot.action === 'search') {
     await tab.locator('#search').fill('клиент');

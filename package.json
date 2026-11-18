@@ -44,6 +44,7 @@
     "files": [
       "electron/**/*",
       "renderer/**/*",
+      "docs/user-guide/**/*",
       "package.json"
     ],
     "extraResources": [
@@ -76,5 +77,8 @@
       "shortcutName": "MAS",
       "deleteAppDataOnUninstall": false
     }
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
   }
 }

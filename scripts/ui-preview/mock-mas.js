@@ -118,7 +118,7 @@
   window.__MAS_PREVIEW__ = { state, select: state === 'detail' || state === 'processing' ? (state === 'processing' ? 'b2c3d4e5f6a1' : 'a1b2c3d4e5f6') : null };
 
   window.mas = {
-    start: async () => ({ recordingId: 'new000000001' }),
+    start: async () => ({ recordingId: 'new000000001', live: params.has('live') }),
     chunk: () => {},
     stop: async () => ({ channels: {}, transcription: { status: 'processing' }, recordingId: 'new000000001' }),
     setRecordingState: () => {},
@@ -167,5 +167,35 @@
     copyText: async () => true,
     copyToken: async () => true,
     openLog: async () => {},
+    restoreRecording: async (id) => ({ id }),
+    deletePermanent: async (id) => ({ deleted: id }),
+    listTrash: async () => ({
+      trash_days: 30,
+      recordings: [
+        { id: 't1', title: 'Черновой созвон', started_at: now - 86400 * 4, deleted_at: now - 86400 * 2, duration: 300 },
+        { id: 't2', title: '', started_at: now - 86400 * 9, deleted_at: now - 86400 * 8, duration: 42 },
+      ],
+    }),
+    liveText: async () => ({
+      active: true,
+      lagging: false,
+      segments: [
+        { channel: 'mic', start: 0, end: 3, text: 'Коллеги, начинаем: у нас полчаса.' },
+        { channel: 'system', start: 3.5, end: 7, text: 'Да, я подготовила цифры по продажам за октябрь.' },
+        { channel: 'mic', start: 7.4, end: 9, text: 'Отлично, покажите первый слайд.' },
+      ],
+    }),
+    pairPhone: async () => ({ image: window.__QR__ || '', url: 'https://mas.example.ts.net/app/', keyId: 'k-3f9a12bc' }),
+    helpList: async () => [
+      { name: 'README.md', title: 'Руководство пользователя MAS' },
+      { name: '01-install.md', title: 'Установка и первый запуск' },
+      { name: '02-recording.md', title: 'Запись встречи' },
+      { name: '03-meetings.md', title: 'Встречи: поиск, заметки, экспорт' },
+      { name: '04-settings.md', title: 'Настройки' },
+      { name: '05-phone.md', title: 'Запись с телефона' },
+      { name: '06-integrations.md', title: 'Интеграции: API, вебхуки, телефония' },
+      { name: '07-faq.md', title: 'Вопросы и решения проблем' },
+    ],
+    helpRead: async (name) => ({ name, text: window.__HELP__?.[name] || '# Страница\n\nТекст справки.' }),
   };
 })();

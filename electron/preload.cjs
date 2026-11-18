@@ -25,7 +25,11 @@ contextBridge.exposeInMainWorld('mas', {
   getRecording: (id) => ipcRenderer.invoke('recordings:get', id),
   deleteRecording: (id) => ipcRenderer.invoke('recordings:delete', id),
   renameRecording: (id, title) => ipcRenderer.invoke('recordings:rename', id, title),
-  generateNote: (id) => ipcRenderer.invoke('notes:generate', id),
+  generateNote: (id, template) => ipcRenderer.invoke('notes:generate', id, template),
+  restoreRecording: (id) => ipcRenderer.invoke('recordings:restore', id),
+  deletePermanent: (id) => ipcRenderer.invoke('recordings:deletePermanent', id),
+  listTrash: () => ipcRenderer.invoke('trash:list'),
+  liveText: (id) => ipcRenderer.invoke('recordings:live', id),
   retranscribe: (id, modelId) => ipcRenderer.invoke('recordings:retranscribe', id, modelId),
   exportRecording: (id) => ipcRenderer.invoke('recordings:export', id),
   search: (query) => ipcRenderer.invoke('search', query),
@@ -41,6 +45,11 @@ contextBridge.exposeInMainWorld('mas', {
   copyToken: () => ipcRenderer.invoke('app:copyToken'),
   copyText: (text) => ipcRenderer.invoke('app:copyText', text),
   openLog: () => ipcRenderer.invoke('app:openLog'),
+  pairPhone: (publicUrl) => ipcRenderer.invoke('phone:pair', publicUrl),
+
+  // Справка: страницы руководства пользователя
+  helpList: () => ipcRenderer.invoke('help:list'),
+  helpRead: (name) => ipcRenderer.invoke('help:read', name),
 
   quit: () => ipcRenderer.invoke('app:quit'),
   onAutoTest: (cb) => ipcRenderer.on('app:auto-test', (_e, options) => cb(options || {})),

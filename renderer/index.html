@@ -41,8 +41,10 @@
         <div class="sidebar-footer">
           <div id="sidecar-badge" class="conn" role="status" aria-live="polite"><i aria-hidden="true"></i><span>Проверяем распознавание…</span></div>
           <div class="footer-actions">
-            <button id="open-data" class="btn ghost small" type="button">Папка данных</button>
+            <button id="trash-open" class="btn ghost small" type="button">Корзина</button>
+            <button id="help-open" class="btn ghost small" type="button" aria-keyshortcuts="F1">Справка</button>
             <button id="diag-open" class="btn ghost small" type="button">Диагностика</button>
+            <button id="open-data" class="btn ghost small" type="button">Данные</button>
           </div>
         </div>
       </aside>
@@ -95,12 +97,17 @@
               <div class="bar" role="meter" aria-label="Уровень системного звука" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="system-level" class="fill system"></div></div>
             </div>
           </div>
+          <p class="consent">Предупредите участников, что встреча записывается.</p>
           <div class="rec-actions">
             <span class="rec-hint">Ctrl+Alt+R</span>
             <button id="stop" class="btn stop-btn" type="button" disabled>
               <span class="stop-glyph" aria-hidden="true"></span>Остановить
             </button>
           </div>
+        </section>
+        <section id="live-panel" class="live-panel" aria-label="Живой текст" hidden>
+          <div class="live-head"><span class="micro">Живой текст</span><span id="live-state" class="hint-text" role="status" aria-live="polite"></span></div>
+          <div id="live-text" class="live-text" aria-live="off"></div>
         </section>
         <span id="timer" class="visually-hidden" aria-hidden="true">00:00</span>
 
@@ -127,7 +134,16 @@
             <div id="detail-meta" class="meta-row"></div>
 
             <div class="actions" role="toolbar" aria-label="Действия со встречей">
-              <button id="note-generate" class="btn primary" type="button" aria-keyshortcuts="Control+Enter">Собрать заметки</button>
+              <div class="split">
+                <button id="note-generate" class="btn primary" type="button" aria-keyshortcuts="Control+Enter">Собрать заметки</button>
+                <label for="note-template" class="visually-hidden">Шаблон заметок</label>
+                <select id="note-template" class="control select template-select" title="Шаблон заметок">
+                  <option value="">шаблон: авто</option>
+                  <option value="meeting">встреча</option>
+                  <option value="call">звонок с клиентом</option>
+                  <option value="interview">интервью</option>
+                </select>
+              </div>
               <button id="retranscribe" class="btn" type="button">Расшифровать заново…</button>
               <button id="export" class="btn" type="button" aria-keyshortcuts="Control+E">Экспорт .md</button>
               <span class="actions-spacer"></span>
@@ -196,7 +212,7 @@
           <button class="x" type="button" data-close aria-label="Закрыть">×</button>
         </div>
         <div class="modal-body">
-          <p id="delete-text">Расшифровка, заметки и аудио будут удалены с этого компьютера. Отменить удаление нельзя.</p>
+          <p id="delete-text">Встреча попадёт в корзину на 30 дней. Вернуть её можно из корзины.</p>
         </div>
         <div class="modal-foot">
           <button class="btn" type="button" data-close>Отмена</button>
@@ -244,7 +260,8 @@
             <legend class="micro">Запуск и память</legend>
             <label class="check"><input id="auto-start" type="checkbox" /><span>Запускать MAS при входе в Windows</span></label>
             <label class="check"><input id="keep-model" type="checkbox" /><span>Держать модель загруженной</span></label>
-            <p class="hint-text">Модель в памяти занимает 0,4–0,6 ГБ ОЗУ. Без неё первая фраза ждёт 3–5 с. В простое процессор не нагружается.</p>
+            <label class="check"><input id="live-text-flag" type="checkbox" /><span>Показывать живой текст во время записи</span></label>
+            <p class="hint-text">Модель в памяти занимает 0,4–0,6 ГБ ОЗУ. Без неё первая фраза ждёт 3–5 с. В простое процессор не нагружается. Живой текст загружает процессор во время записи; итоговая расшифровка всё равно делается после остановки.</p>
           </fieldset>
 
           <details class="group">
@@ -302,6 +319,21 @@
             <span></span>
           </div>
           <p class="hint-text">Главный токен даёт полный доступ. Сервису выдайте отдельный ключ с нужными правами: <code>POST /api/v2/keys</code>. Описание — docs/API-V2.md и docs/TELEPHONY.md.</p>
+          <fieldset class="group">
+            <legend class="micro">Телефон</legend>
+            <p class="hint-text">Телефон открывает MAS по публичному адресу HTTPS (Tailscale Funnel или Caddy). QR-код содержит отдельный ключ: он видит только записи с телефона и действует год.</p>
+            <div class="row">
+              <label class="field">
+                <span>Публичный адрес MAS</span>
+                <input id="phone-url" type="url" class="control" placeholder="https://mas.example.ts.net" />
+              </label>
+            </div>
+            <div class="row-buttons"><button id="phone-pair" class="btn primary small" type="button">Показать QR-код</button></div>
+            <div id="phone-qr" class="qr" hidden>
+              <img id="phone-qr-image" alt="QR-код для входа с телефона" width="220" height="220" />
+              <p class="hint-text">Наведите камеру телефона на код. Не показывайте код посторонним: он даёт доступ к записям с телефона. Ключ можно отозвать: <code>DELETE /api/v2/keys/<span id="phone-key-id"></span></code>.</p>
+            </div>
+          </fieldset>
           <p id="integrations-status" class="hint-text" role="status" aria-live="polite"></p>
         </div>
         <div class="modal-foot">
@@ -330,6 +362,77 @@
         <div class="modal-foot">
           <button id="open-log" class="btn" type="button">Открыть файл журнала</button>
           <button class="btn" type="button" data-close>Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Корзина -->
+    <div class="modal-backdrop" id="trash" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="trash-title">
+        <div class="modal-head">
+          <h2 id="trash-title">Корзина</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <p id="trash-hint" class="hint-text">Удалённые встречи хранятся 30 дней, затем удаляются вместе с аудио.</p>
+          <div id="trash-list" class="list"></div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" type="button" data-close>Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Справка -->
+    <div class="modal-backdrop" id="help" hidden>
+      <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <div class="modal-head">
+          <h2 id="help-title">Справка</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body help-body">
+          <nav id="help-nav" class="help-nav" aria-label="Разделы справки"></nav>
+          <article id="help-content" class="help-content note" tabindex="0"></article>
+        </div>
+      </div>
+    </div>
+
+    <!-- Первый запуск -->
+    <div class="modal-backdrop" id="onboarding" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+        <div class="modal-head">
+          <h2 id="onboarding-title">Добро пожаловать в MAS</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <ol class="steps">
+            <li>
+              <strong>Проверьте микрофон.</strong>
+              <p class="hint-text">Скажите что-нибудь: полоса должна двигаться.</p>
+              <div class="row">
+                <button id="onboarding-mic" class="btn small" type="button">Проверить микрофон</button>
+                <div class="bar grow-bar" role="meter" aria-label="Уровень микрофона" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="onboarding-level" class="fill"></div></div>
+              </div>
+              <p id="onboarding-mic-status" class="hint-text" role="status" aria-live="polite"></p>
+            </li>
+            <li>
+              <strong>Звук собеседников.</strong>
+              <p class="hint-text">При записи Windows спросит источник системного звука: это голоса в Zoom, Teams, Телемосте. Без него будет записан только ваш голос.</p>
+            </li>
+            <li>
+              <strong>Запись — Ctrl+Alt+R.</strong>
+              <p class="hint-text">Сочетание работает, даже если окно скрыто. Предупреждайте участников о записи.</p>
+            </li>
+            <li>
+              <strong>Заметки.</strong>
+              <p class="hint-text">Расшифровка работает без интернета. Для заметок нужна LLM: укажите адрес и ключ в настройках.</p>
+              <button id="onboarding-settings" class="btn small" type="button">Открыть настройки</button>
+            </li>
+          </ol>
+        </div>
+        <div class="modal-foot">
+          <button id="onboarding-help" class="btn" type="button">Справка</button>
+          <button id="onboarding-done" class="btn primary" type="button">Начать работу</button>
         </div>
       </div>
     </div>

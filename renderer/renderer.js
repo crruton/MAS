@@ -92,6 +92,31 @@ const el = {
   copyToken: $('copy-token'),
   integrationsStatus: $('integrations-status'),
 
+  noteTemplate: $('note-template'),
+  livePanel: $('live-panel'),
+  liveText: $('live-text'),
+  liveState: $('live-state'),
+  liveTextFlag: $('live-text-flag'),
+  trashOpen: $('trash-open'),
+  trash: $('trash'),
+  trashList: $('trash-list'),
+  trashHint: $('trash-hint'),
+  helpOpen: $('help-open'),
+  help: $('help'),
+  helpNav: $('help-nav'),
+  helpContent: $('help-content'),
+  onboarding: $('onboarding'),
+  onboardingMic: $('onboarding-mic'),
+  onboardingLevel: $('onboarding-level'),
+  onboardingMicStatus: $('onboarding-mic-status'),
+  onboardingSettings: $('onboarding-settings'),
+  onboardingHelp: $('onboarding-help'),
+  onboardingDone: $('onboarding-done'),
+  phoneUrl: $('phone-url'),
+  phonePair: $('phone-pair'),
+  phoneQr: $('phone-qr'),
+  phoneQrImage: $('phone-qr-image'),
+  phoneKeyId: $('phone-key-id'),
   emptyStart: $('empty-start'),
   emptySettings: $('empty-settings'),
   emptyIntegrations: $('empty-integrations'),
@@ -114,6 +139,7 @@ let settingsState = null;
 let actionBusy = false;
 let sidecarInfo = { ready: false };
 let recordingsCache = [];
+let autoTesting = false;
 const watching = new Set();
 
 const STATUS = {
@@ -170,12 +196,26 @@ function log(message) {
   el.log.textContent = lines.join('\n');
 }
 
-function toast(message, kind = '') {
+function toast(message, kind = '', action = null) {
   const node = document.createElement('div');
-  node.className = `toast ${kind}`;
-  node.textContent = message;
+  node.className = `toast ${kind}${action ? ' with-action' : ''}`;
+  const text = document.createElement('span');
+  text.textContent = message;
+  node.appendChild(text);
+  if (action) {
+    // Кнопка в уведомлении: например, «Отменить» после удаления (UX-17).
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn small';
+    button.textContent = action.label;
+    button.addEventListener('click', () => {
+      node.remove();
+      action.run();
+    });
+    node.appendChild(button);
+  }
   el.toasts.appendChild(node);
-  setTimeout(() => node.remove(), kind === 'err' ? 6000 : 3500);
+  setTimeout(() => node.remove(), action ? 10000 : kind === 'err' ? 6000 : 3500);
 }
 
 function setActionStatus(text, isError = false) {
@@ -553,6 +593,7 @@ async function start() {
     setRecordingUi(true);
     window.mas.setRecordingState(true);
     startTimer();
+    if (info.live && info.recordingId) startLive(info.recordingId);
   } catch (error) {
     log(`Запись не началась: ${error.message}`);
     toast(`Запись не началась: ${error.message}`, 'err');
@@ -573,6 +614,7 @@ async function stop() {
   el.stop.disabled = true;
   el.start.disabled = true;
   stopTimer();
+  stopLive();
   if (autoStopId) clearTimeout(autoStopId);
   try {
     for (const [name, node] of Object.entries(channels)) {
@@ -617,6 +659,38 @@ async function stop() {
   }
 }
 
+// --- Живой текст (UX-19) ---
+
+let liveTimer = null;
+
+function startLive(recordingId) {
+  el.livePanel.hidden = false;
+  el.liveText.innerHTML = '<p class="hint-text">Текст появится через 5–7 секунд.</p>';
+  el.liveState.textContent = '';
+  liveTimer = setInterval(async () => {
+    const body = await window.mas.liveText(recordingId);
+    if (!running) return;
+    if (body.error && !body.segments?.length) {
+      el.liveState.textContent = body.error;
+      return;
+    }
+    el.liveState.textContent = body.lagging ? 'Процессор не успевает: часть текста пропущена' : '';
+    if (!body.segments || !body.segments.length) return;
+    const names = { mic: 'Вы', system: 'Собеседник' };
+    el.liveText.innerHTML = body.segments
+      .slice(-8)
+      .map((item) => `<div class="line ${item.channel}"><span class="who">${names[item.channel] || item.channel}</span><span>${escapeHtml(item.text)}</span></div>`)
+      .join('');
+    el.liveText.scrollTop = el.liveText.scrollHeight;
+  }, 2000);
+}
+
+function stopLive() {
+  if (liveTimer) clearInterval(liveTimer);
+  liveTimer = null;
+  el.livePanel.hidden = true;
+}
+
 function toggleRecording() {
   if (running) stop();
   else start();
@@ -626,6 +700,14 @@ function toggleRecording() {
 
 function inlineMarkdown(text) {
   return escapeHtml(text)
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label, href) => {
+      if (/^https?:\/\//i.test(href)) return `<a href="${href}" target="_blank" rel="noopener">${label}</a>`;
+      const doc = href.split('#')[0];
+      // Ссылки между страницами справки открываются в окне справки.
+      if (/^[\w.-]+\.md$/.test(doc)) return `<a href="#" data-doc="${doc}">${label}</a>`;
+      return label;
+    })
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*]+)\*/g, '<em>$1</em>');
@@ -663,7 +745,22 @@ function renderMarkdown(markdown) {
     flushList();
     flushTable();
   };
+  let fence = null;
   for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      if (fence) {
+        out.push(`<pre><code>${escapeHtml(fence.join('\n'))}</code></pre>`);
+        fence = null;
+      } else {
+        flushAll();
+        fence = [];
+      }
+      continue;
+    }
+    if (fence) {
+      fence.push(line);
+      continue;
+    }
     if (!line.trim()) {
       flushAll();
       continue;
@@ -961,7 +1058,7 @@ async function runAction(label, action) {
 
 el.noteGenerate.addEventListener('click', () =>
   runAction('LLM собирает заметки…', async () => {
-    const result = await window.mas.generateNote(selectedId);
+    const result = await window.mas.generateNote(selectedId, el.noteTemplate.value || undefined);
     if (result.error) throw new Error(result.error);
     currentDetail = { ...currentDetail, note: result.note };
     setActionStatus(`Заметки собраны моделью ${result.model}`);
@@ -1032,7 +1129,7 @@ el.rename.addEventListener('click', saveTitle);
 
 el.delete.addEventListener('click', () => {
   const title = currentDetail?.title || 'Без названия';
-  el.deleteText.textContent = `«${title}»: расшифровка, заметки и аудио будут удалены с этого компьютера. Отменить удаление нельзя.`;
+  el.deleteText.textContent = `«${title}» попадёт в корзину на 30 дней. Вернуть встречу можно из корзины.`;
   openModal(el.deleteDialog, el.deleteDialog.querySelector('[data-close].btn'));
 });
 
@@ -1044,8 +1141,19 @@ el.deleteConfirm.addEventListener('click', async () => {
     setActionStatus(`Ошибка удаления: ${result.error}`, true);
     return;
   }
-  log(`Удалена встреча ${id}`);
-  toast('Встреча удалена', 'ok');
+  log(`Встреча ${id} в корзине`);
+  toast('Встреча в корзине', 'ok', {
+    label: 'Отменить',
+    run: async () => {
+      const restored = await window.mas.restoreRecording(id);
+      if (restored.error) {
+        toast(`Не удалось вернуть: ${restored.error}`, 'err');
+        return;
+      }
+      await loadRecordings();
+      await openRecording(id);
+    },
+  });
   selectedId = null;
   currentDetail = null;
   el.detail.hidden = true;
@@ -1090,6 +1198,7 @@ async function openSettings() {
   el.asrKey.placeholder = config.hasKeys.asr ? 'ключ сохранён — оставьте пустым' : 'обычно не нужен';
   el.autoStart.checked = config.settings.autoStart !== false;
   el.keepModel.checked = config.settings.keepModel !== false;
+  el.liveTextFlag.checked = config.settings.liveText === true;
   el.settingsStatus.textContent = config.runtime
     ? `Заметки: ${config.runtime.llm.configured ? config.runtime.llm.model : 'ключ не задан'}`
     : 'Распознавание не отвечает: настройки применятся после перезапуска.';
@@ -1108,6 +1217,7 @@ el.settingsSave.addEventListener('click', async () => {
     asrBaseUrl: el.asrBase.value.trim(),
     autoStart: el.autoStart.checked,
     keepModel: el.keepModel.checked,
+    liveText: el.liveTextFlag.checked,
   };
   if (patch.llmBaseUrl && !/^https?:\/\//i.test(patch.llmBaseUrl)) {
     el.settingsStatus.textContent = 'Адрес API должен начинаться с http:// или https://';
@@ -1154,6 +1264,11 @@ async function openIntegrations() {
   el.apiUrl.textContent = info.url || 'распознавание не запущено';
   el.tokenPath.textContent = info.tokenPath || '—';
   el.audiosocketAddr.textContent = info.audiosocket || 'выключен';
+  el.phoneQr.hidden = true;
+  if (!el.phoneUrl.value) {
+    const config = settingsState || (await loadConfig());
+    el.phoneUrl.value = config?.settings?.phoneUrl || '';
+  }
   openModal(el.integrations, el.copyUrl);
 }
 
@@ -1169,6 +1284,193 @@ el.copyToken.addEventListener('click', async () => {
     ? 'Токен скопирован. Не отправляйте его в чаты: он даёт полный доступ.'
     : 'Токена нет: запустите распознавание.';
 });
+
+el.phonePair.addEventListener('click', async () => {
+  el.phonePair.disabled = true;
+  el.integrationsStatus.textContent = 'Выпускаем ключ для телефона…';
+  try {
+    const result = await window.mas.pairPhone(el.phoneUrl.value.trim());
+    if (result.error) {
+      el.integrationsStatus.textContent = result.error;
+      return;
+    }
+    el.phoneQrImage.src = result.image;
+    el.phoneKeyId.textContent = result.keyId;
+    el.phoneQr.hidden = false;
+    el.integrationsStatus.textContent = `Откройте ${result.url} на телефоне через QR-код.`;
+  } finally {
+    el.phonePair.disabled = false;
+  }
+});
+
+// --- Корзина (UX-17) ---
+
+async function renderTrash() {
+  const payload = await window.mas.listTrash();
+  if (payload.error) {
+    el.trashList.innerHTML = `<p class="hint-text">Корзина недоступна: ${escapeHtml(payload.error)}</p>`;
+    return;
+  }
+  el.trashHint.textContent = `Удалённые встречи хранятся ${payload.trash_days || 30} дней, затем удаляются вместе с аудио.`;
+  if (!payload.recordings.length) {
+    el.trashList.innerHTML = '<p class="hint-text">Корзина пуста.</p>';
+    return;
+  }
+  el.trashList.innerHTML = payload.recordings
+    .map(
+      (item) => `<div class="list-item" data-id="${escapeHtml(item.id)}">
+        <div><div class="title">${escapeHtml(item.title || 'Без названия')}</div>
+        <div class="sub">${escapeHtml(formatDate(item.started_at))} · удалена ${escapeHtml(formatDate(item.deleted_at))}</div></div>
+        <div class="actions-inline">
+          <button class="btn small" type="button" data-action="restore">Вернуть</button>
+          <button class="btn small danger" type="button" data-action="purge">Удалить навсегда</button>
+        </div>
+      </div>`,
+    )
+    .join('');
+}
+
+el.trashOpen.addEventListener('click', async () => {
+  await renderTrash();
+  openModal(el.trash, el.trash.querySelector('.list-item button') || el.trash.querySelector('[data-close].btn'));
+});
+
+el.trashList.addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const id = button.closest('.list-item').dataset.id;
+  if (button.dataset.action === 'restore') {
+    const result = await window.mas.restoreRecording(id);
+    if (result.error) toast(`Не удалось вернуть: ${result.error}`, 'err');
+    else toast('Встреча возвращена', 'ok');
+  } else {
+    if (!window.confirm('Удалить встречу навсегда? Аудио и текст будут стёрты.')) return;
+    const result = await window.mas.deletePermanent(id);
+    if (result.error) toast(`Ошибка удаления: ${result.error}`, 'err');
+  }
+  await renderTrash();
+  await loadRecordings();
+});
+
+// --- Справка (DOC-5) ---
+
+async function showHelpPage(name) {
+  const page = await window.mas.helpRead(name);
+  el.helpContent.innerHTML = page.error ? `<p class="empty-note">${escapeHtml(page.error)}</p>` : renderMarkdown(page.text);
+  for (const button of el.helpNav.querySelectorAll('button')) {
+    if (button.dataset.doc === name) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  el.helpContent.scrollTop = 0;
+}
+
+async function openHelp(name = 'README.md') {
+  const pages = await window.mas.helpList();
+  el.helpNav.innerHTML = pages
+    .map((page) => `<button type="button" data-doc="${escapeHtml(page.name)}">${escapeHtml(page.title)}</button>`)
+    .join('');
+  await showHelpPage(pages.some((page) => page.name === name) ? name : pages[0]?.name || name);
+  openModal(el.help, el.helpNav.querySelector('[aria-current="page"]') || el.helpContent);
+}
+
+el.helpOpen.addEventListener('click', () => openHelp());
+el.helpNav.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-doc]');
+  if (button) showHelpPage(button.dataset.doc);
+});
+el.helpContent.addEventListener('click', (event) => {
+  const link = event.target.closest('a[data-doc]');
+  if (!link) return;
+  event.preventDefault();
+  showHelpPage(link.dataset.doc);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'F1') {
+    event.preventDefault();
+    openHelp();
+  }
+});
+
+// --- Первый запуск (UX-20) ---
+
+const ONBOARDED_KEY = 'mas.onboarded';
+let onboardingStream = null;
+
+function stopOnboardingMic() {
+  if (onboardingStream) for (const track of onboardingStream.getTracks()) track.stop();
+  onboardingStream = null;
+}
+
+el.onboardingMic.addEventListener('click', async () => {
+  stopOnboardingMic();
+  try {
+    onboardingStream = await getMicStream();
+    const ctx = new AudioContext();
+    const source = ctx.createMediaStreamSource(onboardingStream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    source.connect(analyser);
+    const data = new Float32Array(analyser.fftSize);
+    let peak = 0;
+    const started = performance.now();
+    const tick = () => {
+      if (!onboardingStream) {
+        ctx.close();
+        return;
+      }
+      analyser.getFloatTimeDomainData(data);
+      const level = Math.min(100, Math.round(rms(data) * 400));
+      peak = Math.max(peak, level);
+      el.onboardingLevel.style.width = `${level}%`;
+      el.onboardingLevel.parentElement.setAttribute('aria-valuenow', String(level));
+      if (performance.now() - started > 1500) {
+        el.onboardingMicStatus.textContent = peak > 8 ? 'Микрофон слышит вас.' : 'Звука почти нет: проверьте микрофон в настройках Windows.';
+      }
+      requestAnimationFrame(tick);
+    };
+    el.onboardingMicStatus.textContent = 'Слушаем…';
+    tick();
+  } catch (error) {
+    el.onboardingMicStatus.textContent = `Нет доступа к микрофону: ${error.message}`;
+  }
+});
+
+function finishOnboarding() {
+  stopOnboardingMic();
+  try {
+    localStorage.setItem(ONBOARDED_KEY, '1');
+  } catch {
+    // Хранилище недоступно: окно покажется при следующем запуске.
+  }
+}
+
+el.onboardingDone.addEventListener('click', () => {
+  finishOnboarding();
+  closeModal(el.onboarding);
+});
+el.onboardingSettings.addEventListener('click', () => {
+  finishOnboarding();
+  closeModal(el.onboarding);
+  openSettings();
+});
+el.onboardingHelp.addEventListener('click', () => {
+  finishOnboarding();
+  closeModal(el.onboarding);
+  openHelp();
+});
+el.onboarding.addEventListener('click', (event) => {
+  if (event.target === el.onboarding || event.target.closest('[data-close]')) finishOnboarding();
+});
+
+function maybeOnboard() {
+  let seen = '1';
+  try {
+    seen = localStorage.getItem(ONBOARDED_KEY);
+  } catch {
+    seen = '1';
+  }
+  if (!seen) openModal(el.onboarding, el.onboardingMic);
+}
 
 // --- Диагностика ---
 
@@ -1215,6 +1517,7 @@ window.mas.onSidecarStatus((info) => {
 });
 
 window.mas.onAutoTest(async (options = {}) => {
+  autoTesting = true;
   const seconds = Number(el.seconds.value) || 10;
   await waitModels();
   if (options.model) {
@@ -1244,4 +1547,8 @@ window.mas.onAutoTest(async (options = {}) => {
     el.recordings.innerHTML = '<p class="empty-list">Распознавание запускается. Запись уже работает.</p>';
     log('Sidecar не готов. Модели и расшифровка недоступны, запись WAV работает.');
   }
+  // Автотест не должен упираться в окно первого запуска.
+  setTimeout(() => {
+    if (!autoTesting && !running) maybeOnboard();
+  }, 300);
 })();

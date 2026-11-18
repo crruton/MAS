@@ -59,6 +59,29 @@ tailscale funnel --bg --https=443 "http://127.0.0.1:${PORT}"
 name="$(tailscale status --json 2>/dev/null | grep -o '"DNSName"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | cut -d'"' -f4)"
 name="${name%.}"
 say ""
+# Sidecar отвечает 421 на чужое имя сервера (защита от DNS rebinding).
+# Имя Funnel добавляется в MAS_ALLOWED_HOSTS, служба перезапускается.
+ENV_FILE="${MAS_ENV_FILE:-/etc/mas/mas.env}"
+if [[ -n "$name" && -f "$ENV_FILE" ]]; then
+  if grep -q '^MAS_ALLOWED_HOSTS=' "$ENV_FILE"; then
+    current="$(grep '^MAS_ALLOWED_HOSTS=' "$ENV_FILE" | tail -n 1 | cut -d= -f2-)"
+    if [[ ",${current}," != *",${name},"* ]]; then
+      sed -i "s|^MAS_ALLOWED_HOSTS=.*|MAS_ALLOWED_HOSTS=${current:+${current},}${name}|" "$ENV_FILE"
+    fi
+  else
+    printf '\n# Имя Tailscale Funnel: без него sidecar отвечает 421.\nMAS_ALLOWED_HOSTS=%s\n' "$name" >> "$ENV_FILE"
+  fi
+  # Ссылки stream в ответах API v2 должны вести на публичный адрес.
+  if ! grep -q '^MAS_PUBLIC_URL=' "$ENV_FILE"; then
+    printf 'MAS_PUBLIC_URL=https://%s\n' "$name" >> "$ENV_FILE"
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl restart mas-sidecar 2>/dev/null || say "Перезапустите службу: systemctl restart mas-sidecar"
+  fi
+  say "Имя ${name} добавлено в MAS_ALLOWED_HOSTS (${ENV_FILE})."
+elif [[ -n "$name" ]]; then
+  say "Добавьте в настройки sidecar: MAS_ALLOWED_HOSTS=${name}"
+fi
 if [[ -n "$name" ]]; then
   say "Публичный адрес: https://${name}/app/"
 else

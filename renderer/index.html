@@ -2,201 +2,442 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
     <title>MAS</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <header>
-      <div>
-        <h1>MAS</h1>
-        <p class="sub">My automated speechkit. Запись, расшифровка, заметки.</p>
-      </div>
-      <div class="header-actions">
-        <span id="sidecar-badge" class="badge">sidecar: проверка…</span>
-        <button id="settings-open" title="Настройки LLM и sidecar">Настройки</button>
-      </div>
-    </header>
-
-    <div id="rec-banner" class="rec-banner" hidden>
-      <span class="rec-dot"></span>
-      <strong>Идёт запись</strong>
-      <span id="rec-time" class="rec-time">0.0 с</span>
-      <span class="rec-hint">Остановить можно кнопкой, из трея или по Ctrl+Alt+R</span>
-    </div>
-
-    <section class="panel">
-      <div class="row wrap">
-        <label for="title">Название встречи</label>
-        <input id="title" type="text" class="grow" placeholder="например, планёрка 9 ноября" />
-
-        <label for="model">Модель</label>
-        <select id="model">
-          <option value="">загрузка…</option>
-        </select>
-        <button id="reload-models" title="Обновить список моделей">↻</button>
-      </div>
-      <p id="model-hint" class="hint"></p>
-
-      <div class="row wrap">
-        <label for="mic-device">Микрофон</label>
-        <select id="mic-device" class="grow">
-          <option value="">по умолчанию</option>
-        </select>
-
-        <button id="start" class="primary">Начать запись</button>
-        <button id="stop" disabled>Остановить</button>
-        <span id="timer" class="timer">0.0 с</span>
-
-        <label for="seconds" class="muted-label">автотест, с</label>
-        <input id="seconds" type="number" value="10" min="3" max="120" />
-      </div>
-    </section>
-
-    <section class="meters">
-      <div class="meter">
-        <h2>Микрофон</h2>
-        <div class="bar"><div id="mic-level" class="fill"></div></div>
-        <p id="mic-info" class="info">не запущен</p>
-      </div>
-      <div class="meter">
-        <h2>Системный звук</h2>
-        <div class="bar"><div id="system-level" class="fill system"></div></div>
-        <p id="system-info" class="info">не запущен</p>
-      </div>
-    </section>
-
-    <main class="layout">
-      <section class="panel list-pane">
-        <div class="row">
-          <h2 class="section-title">Встречи</h2>
-          <button id="refresh" class="small" title="Обновить список">↻</button>
-        </div>
-        <input id="search" type="search" placeholder="поиск по расшифровкам" class="full" />
-        <div id="recordings" class="recordings">
-          <p class="empty">Записей пока нет.</p>
-        </div>
-      </section>
-
-      <section class="panel detail-pane">
-        <div id="detail-empty" class="empty-state">
-          <p class="empty">Выберите встречу слева или начните запись.</p>
-          <p class="hint">Заметки собирает LLM с OpenAI-совместимым API. Расшифровка работает локально.</p>
-        </div>
-
-        <div id="detail" hidden>
-          <div class="detail-head">
-            <input id="detail-title" type="text" class="grow" />
-            <button id="rename" class="small">Сохранить название</button>
-          </div>
-          <p id="detail-meta" class="rec-meta"></p>
-
-          <div class="actions">
-            <button id="note-generate">Собрать заметки</button>
-            <button id="retranscribe">Расшифровать заново</button>
-            <button id="export">Экспорт .md</button>
-            <button id="delete" class="danger">Удалить</button>
-          </div>
-          <p id="action-status" class="hint"></p>
-
-          <h2 class="section-title">Заметки</h2>
-          <div id="note" class="note"><p class="empty">Заметок нет.</p></div>
-
-          <h2 class="section-title">Расшифровка</h2>
-          <p class="hint">Метки «Вы» и «Собеседник» — это каналы записи, а не диаризация. Чтобы различать голоса, включите захват системного звука.</p>
-          <div id="transcript" class="transcript">
-            <p class="empty">Расшифровка появится после остановки записи.</p>
+    <div class="app">
+      <!-- Боковая панель: бренд, запись, поиск, список встреч, состояние -->
+      <aside class="sidebar" aria-label="Встречи">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">M</div>
+          <div>
+            <div class="brand-title">MAS</div>
+            <div class="brand-sub">Встречи и звонки</div>
           </div>
         </div>
-      </section>
-    </main>
 
-    <section class="log">
-      <div class="row">
-        <h2 class="section-title">Журнал</h2>
-        <button id="open-data" class="small">Папка данных</button>
-      </div>
-      <pre id="log"></pre>
-    </section>
+        <button id="start" class="btn primary record-btn" type="button" aria-keyshortcuts="Control+Alt+R">
+          <span class="record-glyph" aria-hidden="true"></span>
+          <span id="start-label">Новая запись</span>
+        </button>
 
-    <dialog id="settings">
-      <form id="settings-form" method="dialog">
-        <h2>Настройки</h2>
+        <div class="search-wrap">
+          <label for="search" class="visually-hidden">Поиск по расшифровкам</label>
+          <input id="search" type="search" placeholder="Поиск по расшифровкам" autocomplete="off" aria-keyshortcuts="Control+F" />
+        </div>
 
-        <fieldset>
-          <legend>Заметки (LLM)</legend>
-          <p class="hint">
-            Любой OpenAI-совместимый сервер. Ключ хранится только на этом компьютере.
-          </p>
-          <div class="row">
-            <label for="llm-preset">Провайдер</label>
-            <select id="llm-preset">
-              <option value="">свой адрес</option>
-              <option value="mai">MAI</option>
-              <option value="agentrouter">AgentRouter</option>
+        <div class="sidebar-section">
+          <span>Встречи</span>
+          <button id="refresh" class="icon-btn" type="button" aria-label="Обновить список встреч" title="Обновить список">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <nav id="recordings" class="sessions" aria-label="Список встреч">
+          <p class="empty-list">Записей пока нет.</p>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div id="sidecar-badge" class="conn" role="status" aria-live="polite"><i aria-hidden="true"></i><span>Проверяем распознавание…</span></div>
+          <div class="footer-actions">
+            <button id="trash-open" class="btn ghost small" type="button">Корзина</button>
+            <button id="help-open" class="btn ghost small" type="button" aria-keyshortcuts="F1">Справка</button>
+            <button id="diag-open" class="btn ghost small" type="button">Диагностика</button>
+            <button id="open-data" class="btn ghost small" type="button">Данные</button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <!-- Верхняя панель: параметры следующей записи -->
+        <header class="topbar">
+          <div class="field-inline grow">
+            <label for="title" class="micro">Название</label>
+            <input id="title" type="text" class="control" placeholder="Название встречи" maxlength="200" />
+          </div>
+          <div class="field-inline">
+            <label for="model" class="micro">Модель</label>
+            <select id="model" class="control select">
+              <option value="">загрузка…</option>
+            </select>
+            <button id="reload-models" class="icon-btn" type="button" aria-label="Обновить список моделей" title="Обновить список моделей">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          <div class="field-inline">
+            <label for="mic-device" class="micro">Микрофон</label>
+            <select id="mic-device" class="control select mic-select">
+              <option value="">по умолчанию</option>
             </select>
           </div>
-          <div class="row">
-            <label for="llm-base">Адрес API</label>
-            <input id="llm-base" type="text" class="grow" placeholder="https://api.openai.com/v1" />
+          <div class="topbar-actions">
+            <button id="integrations-open" class="btn" type="button">Интеграции</button>
+            <button id="settings-open" class="btn icon-only" type="button" aria-label="Настройки" title="Настройки">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z M13 8.9V7.1l-1.6-.4-.4-1 .9-1.4-1.3-1.3-1.4.9-1-.4L7.9 2H6.1l-.4 1.5-1 .4-1.4-.9L2 4.3l.9 1.4-.4 1-1.5.4v1.8l1.5.4.4 1-.9 1.4L3.3 13l1.4-.9 1 .4.4 1.5h1.8l.4-1.5 1-.4 1.4.9 1.3-1.3-.9-1.4.4-1Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>
+            </button>
           </div>
-          <div class="row">
-            <label for="llm-model">Модель</label>
-            <input id="llm-model" type="text" class="grow" placeholder="gpt-4o-mini" />
-          </div>
-          <div class="row">
-            <label for="llm-key">Ключ</label>
-            <input id="llm-key" type="password" class="grow" placeholder="ключ не задан" autocomplete="off" />
-          </div>
-        </fieldset>
+          <p id="model-hint" class="model-hint" role="status" aria-live="polite"></p>
+        </header>
 
-        <fieldset>
-          <legend>Свой сервер расшифровки</legend>
-          <p class="hint">
-            Нужен только для модели «Свой OpenAI-совместимый сервер». Для локальных
-            моделей faster-whisper и облачных OpenAI/Groq эти поля не нужны.
-          </p>
-          <div class="row">
-            <label for="asr-base">Адрес API</label>
-            <input id="asr-base" type="text" class="grow" placeholder="http://127.0.0.1:8001/v1" />
+        <!-- Панель записи: видна всё время записи (AGENTS.md: индикатор виден всегда) -->
+        <section id="rec-banner" class="rec-bar" aria-label="Идёт запись" hidden>
+          <div class="rec-state">
+            <span class="rec-dot" aria-hidden="true"></span>
+            <strong>Идёт запись</strong>
+            <span id="rec-time" class="rec-time" role="timer" aria-live="off">00:00</span>
           </div>
-          <div class="row">
-            <label for="asr-key">Ключ</label>
-            <input id="asr-key" type="password" class="grow" placeholder="обычно не нужен" autocomplete="off" />
+          <div class="meters">
+            <div class="meter">
+              <div class="meter-head"><span>Микрофон</span><span id="mic-info" class="meter-info">не запущен</span></div>
+              <div class="bar" role="meter" aria-label="Уровень микрофона" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="mic-level" class="fill"></div></div>
+            </div>
+            <div class="meter">
+              <div class="meter-head"><span>Системный звук</span><span id="system-info" class="meter-info">не запущен</span></div>
+              <div class="bar" role="meter" aria-label="Уровень системного звука" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="system-level" class="fill system"></div></div>
+            </div>
           </div>
-        </fieldset>
+          <p class="consent">Предупредите участников, что встреча записывается.</p>
+          <div class="rec-actions">
+            <span class="rec-hint">Ctrl+Alt+R</span>
+            <button id="stop" class="btn stop-btn" type="button" disabled>
+              <span class="stop-glyph" aria-hidden="true"></span>Остановить
+            </button>
+          </div>
+        </section>
+        <section id="live-panel" class="live-panel" aria-label="Живой текст" hidden>
+          <div class="live-head"><span class="micro">Живой текст</span><span id="live-state" class="hint-text" role="status" aria-live="polite"></span></div>
+          <div id="live-text" class="live-text" aria-live="off"></div>
+        </section>
+        <span id="timer" class="visually-hidden" aria-hidden="true">00:00</span>
 
-        <fieldset>
-          <legend>Запуск и память</legend>
-          <p class="hint">
-            Автозапуск убирает холодный старт: MAS поднимается при входе в Windows
-            и ждёт в трее. Загруженная модель убирает паузу перед первой фразой.
-          </p>
-          <div class="row">
-            <input id="auto-start" type="checkbox" />
-            <label for="auto-start" class="check-label">Запускать MAS при входе в Windows</label>
-          </div>
-          <div class="row">
-            <input id="keep-model" type="checkbox" />
-            <label for="keep-model" class="check-label">Держать модель загруженной</label>
-          </div>
-          <p class="hint">
-            Модель в памяти занимает 0,4–0,6 ГБ ОЗУ. Без неё первая фраза ждёт
-            3–5 с. Простой процесс не нагружает процессор.
-          </p>
-        </fieldset>
+        <div class="content" id="content">
+          <!-- Пустое состояние -->
+          <section id="detail-empty" class="empty">
+            <div class="empty-mark" aria-hidden="true">M</div>
+            <h1>Готовы записать встречу?</h1>
+            <p>MAS пишет микрофон и звук собеседников, расшифровывает речь на этом компьютере и собирает заметки.</p>
+            <div class="hints">
+              <button id="empty-start" class="hint" type="button">Начать запись · Ctrl+Alt+R</button>
+              <button id="empty-settings" class="hint" type="button">Настроить заметки</button>
+              <button id="empty-integrations" class="hint" type="button">Подключить телефонию</button>
+            </div>
+          </section>
 
-        <p id="settings-status" class="hint"></p>
-        <p class="hint">Каждая готовая встреча сохраняется в папку MAS на рабочем столе, внутри — папка дня.</p>
+          <!-- Карточка встречи -->
+          <article id="detail" class="detail" hidden>
+            <header class="detail-head">
+              <label for="detail-title" class="visually-hidden">Название встречи</label>
+              <input id="detail-title" type="text" class="title-input" maxlength="200" aria-keyshortcuts="F2" />
+              <button id="rename" class="btn small" type="button" hidden>Сохранить название</button>
+            </header>
+            <div id="detail-meta" class="meta-row"></div>
 
-        <div class="row end">
-          <button type="button" id="settings-data">Папка данных</button>
-          <button type="button" id="settings-export">Папка экспорта</button>
-          <button type="button" id="settings-cancel">Отмена</button>
-          <button type="button" id="settings-save" class="primary">Сохранить и перезапустить sidecar</button>
+            <div class="actions" role="toolbar" aria-label="Действия со встречей">
+              <div class="split">
+                <button id="note-generate" class="btn primary" type="button" aria-keyshortcuts="Control+Enter">Собрать заметки</button>
+                <label for="note-template" class="visually-hidden">Шаблон заметок</label>
+                <select id="note-template" class="control select template-select" title="Шаблон заметок">
+                  <option value="">шаблон: авто</option>
+                  <option value="meeting">встреча</option>
+                  <option value="call">звонок с клиентом</option>
+                  <option value="interview">интервью</option>
+                </select>
+              </div>
+              <button id="retranscribe" class="btn" type="button">Расшифровать заново…</button>
+              <button id="export" class="btn" type="button" aria-keyshortcuts="Control+E">Экспорт .md</button>
+              <span class="actions-spacer"></span>
+              <button id="delete" class="btn danger" type="button">Удалить</button>
+            </div>
+            <p id="action-status" class="action-status" role="status" aria-live="polite"></p>
+
+            <div id="processing" class="notice processing" role="status" aria-live="polite" hidden>
+              <span class="spinner" aria-hidden="true"></span>
+              <div>
+                <strong id="processing-title">Расшифровываем</strong>
+                <p id="processing-text">Окно можно закрыть: MAS закончит в фоне и сохранит результат.</p>
+              </div>
+            </div>
+            <div id="failed" class="notice failed" role="alert" hidden>
+              <div>
+                <strong>Обработка не удалась</strong>
+                <p id="failed-text"></p>
+              </div>
+              <button id="failed-retry" class="btn small" type="button">Повторить</button>
+            </div>
+
+            <section class="block" aria-labelledby="note-heading">
+              <h2 id="note-heading" class="micro">Заметки</h2>
+              <div id="note" class="note"></div>
+            </section>
+
+            <section class="block" aria-labelledby="transcript-heading">
+              <div class="block-head">
+                <h2 id="transcript-heading" class="micro">Расшифровка</h2>
+                <span id="speakers-hint" class="hint-text">Подписи — это каналы записи, а не распознавание голосов.</span>
+              </div>
+              <div id="transcript" class="transcript"></div>
+            </section>
+          </article>
+        </div>
+      </main>
+    </div>
+
+    <!-- Повторная расшифровка -->
+    <div class="modal-backdrop" id="retranscribe-dialog" hidden>
+      <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="retranscribe-title">
+        <div class="modal-head">
+          <h2 id="retranscribe-title">Расшифровать заново</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">
+            <span>Модель</span>
+            <select id="retranscribe-model" class="control select"></select>
+          </label>
+          <p class="hint-text warn-text">Текущая расшифровка будет заменена. Заметки останутся, пока вы не соберёте новые.</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" type="button" data-close>Отмена</button>
+          <button id="retranscribe-confirm" class="btn primary" type="button">Расшифровать</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Удаление -->
+    <div class="modal-backdrop" id="delete-dialog" hidden>
+      <div class="modal small" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-text">
+        <div class="modal-head">
+          <h2 id="delete-title">Удалить встречу?</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <p id="delete-text">Встреча попадёт в корзину на 30 дней. Вернуть её можно из корзины.</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" type="button" data-close>Отмена</button>
+          <button id="delete-confirm" class="btn danger-solid" type="button">Удалить</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Настройки -->
+    <div class="modal-backdrop" id="settings" hidden>
+      <form id="settings-form" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div class="modal-head">
+          <h2 id="settings-title">Настройки</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <fieldset class="group">
+            <legend class="micro">Заметки — LLM</legend>
+            <p class="hint-text">Любой OpenAI-совместимый сервер. Ключ хранится только на этом компьютере.</p>
+            <div class="row">
+              <label class="field">
+                <span>Провайдер</span>
+                <select id="llm-preset" class="control select">
+                  <option value="">свой адрес</option>
+                  <option value="mai">MAI</option>
+                  <option value="agentrouter">AgentRouter</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Модель</span>
+                <input id="llm-model" type="text" class="control" placeholder="gpt-4o-mini" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Адрес API</span>
+              <input id="llm-base" type="text" class="control" placeholder="https://api.openai.com/v1" />
+            </label>
+            <label class="field">
+              <span>Ключ</span>
+              <input id="llm-key" type="password" class="control" placeholder="ключ не задан" autocomplete="off" />
+            </label>
+          </fieldset>
+
+          <fieldset class="group">
+            <legend class="micro">Запуск и память</legend>
+            <label class="check"><input id="auto-start" type="checkbox" /><span>Запускать MAS при входе в Windows</span></label>
+            <label class="check"><input id="keep-model" type="checkbox" /><span>Держать модель загруженной</span></label>
+            <label class="check"><input id="live-text-flag" type="checkbox" /><span>Показывать живой текст во время записи</span></label>
+            <p class="hint-text">Модель в памяти занимает 0,4–0,6 ГБ ОЗУ. Без неё первая фраза ждёт 3–5 с. В простое процессор не нагружается. Живой текст загружает процессор во время записи; итоговая расшифровка всё равно делается после остановки.</p>
+          </fieldset>
+
+          <details class="group">
+            <summary class="micro">Свой сервер расшифровки</summary>
+            <p class="hint-text">Нужен только для модели «Свой OpenAI-совместимый сервер».</p>
+            <label class="field">
+              <span>Адрес API</span>
+              <input id="asr-base" type="text" class="control" placeholder="http://127.0.0.1:8001/v1" />
+            </label>
+            <label class="field">
+              <span>Ключ</span>
+              <input id="asr-key" type="password" class="control" placeholder="обычно не нужен" autocomplete="off" />
+            </label>
+          </details>
+
+          <fieldset class="group">
+            <legend class="micro">Данные</legend>
+            <p class="hint-text">Готовые встречи сохраняются в папку MAS на рабочем столе, внутри — папка дня.</p>
+            <div class="row-buttons">
+              <button type="button" id="settings-data" class="btn small">Папка данных</button>
+              <button type="button" id="settings-export" class="btn small">Папка экспорта</button>
+            </div>
+          </fieldset>
+          <p id="settings-status" class="hint-text" role="status" aria-live="polite"></p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" id="settings-cancel" class="btn" data-close>Отмена</button>
+          <button type="button" id="settings-save" class="btn primary">Сохранить</button>
         </div>
       </form>
-    </dialog>
+    </div>
+
+    <!-- Интеграции -->
+    <div class="modal-backdrop" id="integrations" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="integrations-title">
+        <div class="modal-head">
+          <h2 id="integrations-title">Интеграции</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="hint-text">Другие программы подключаются к MAS по API v2: телефония, CRM, скрипты. MAS сообщает о готовых расшифровках вебхуками.</p>
+          <div class="kv">
+            <span class="micro">Адрес API</span>
+            <code id="api-url">—</code>
+            <button id="copy-url" class="btn small" type="button">Копировать</button>
+          </div>
+          <div class="kv">
+            <span class="micro">Главный токен</span>
+            <code id="token-path">—</code>
+            <button id="copy-token" class="btn small" type="button">Копировать токен</button>
+          </div>
+          <div class="kv">
+            <span class="micro">AudioSocket</span>
+            <code id="audiosocket-addr">—</code>
+            <span></span>
+          </div>
+          <p class="hint-text">Главный токен даёт полный доступ. Сервису выдайте отдельный ключ с нужными правами: <code>POST /api/v2/keys</code>. Описание — docs/API-V2.md и docs/TELEPHONY.md.</p>
+          <fieldset class="group">
+            <legend class="micro">Телефон</legend>
+            <p class="hint-text">Телефон открывает MAS по публичному адресу HTTPS (Tailscale Funnel или Caddy). QR-код содержит отдельный ключ: он видит только записи с телефона и действует год.</p>
+            <div class="row">
+              <label class="field">
+                <span>Публичный адрес MAS</span>
+                <input id="phone-url" type="url" class="control" placeholder="https://mas.example.ts.net" />
+              </label>
+            </div>
+            <div class="row-buttons"><button id="phone-pair" class="btn primary small" type="button">Показать QR-код</button></div>
+            <div id="phone-qr" class="qr" hidden>
+              <img id="phone-qr-image" alt="QR-код для входа с телефона" width="220" height="220" />
+              <p class="hint-text">Наведите камеру телефона на код. Не показывайте код посторонним: он даёт доступ к записям с телефона. Ключ можно отозвать: <code>DELETE /api/v2/keys/<span id="phone-key-id"></span></code>.</p>
+            </div>
+          </fieldset>
+          <p id="integrations-status" class="hint-text" role="status" aria-live="polite"></p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" type="button" data-close>Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Диагностика: журнал и автотест -->
+    <div class="modal-backdrop" id="diag" hidden>
+      <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="diag-title">
+        <div class="modal-head">
+          <h2 id="diag-title">Диагностика</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="diag-row">
+            <span id="diag-sidecar" class="hint-text"></span>
+            <label class="field-inline">
+              <span class="micro">Автотест, с</span>
+              <input id="seconds" type="number" class="control num" value="10" min="3" max="120" />
+            </label>
+          </div>
+          <pre id="log" class="terminal" tabindex="0" aria-label="Журнал"></pre>
+        </div>
+        <div class="modal-foot">
+          <button id="open-log" class="btn" type="button">Открыть файл журнала</button>
+          <button class="btn" type="button" data-close>Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Корзина -->
+    <div class="modal-backdrop" id="trash" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="trash-title">
+        <div class="modal-head">
+          <h2 id="trash-title">Корзина</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <p id="trash-hint" class="hint-text">Удалённые встречи хранятся 30 дней, затем удаляются вместе с аудио.</p>
+          <div id="trash-list" class="list"></div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" type="button" data-close>Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Справка -->
+    <div class="modal-backdrop" id="help" hidden>
+      <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <div class="modal-head">
+          <h2 id="help-title">Справка</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body help-body">
+          <nav id="help-nav" class="help-nav" aria-label="Разделы справки"></nav>
+          <article id="help-content" class="help-content note" tabindex="0"></article>
+        </div>
+      </div>
+    </div>
+
+    <!-- Первый запуск -->
+    <div class="modal-backdrop" id="onboarding" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+        <div class="modal-head">
+          <h2 id="onboarding-title">Добро пожаловать в MAS</h2>
+          <button class="x" type="button" data-close aria-label="Закрыть">×</button>
+        </div>
+        <div class="modal-body">
+          <ol class="steps">
+            <li>
+              <strong>Проверьте микрофон.</strong>
+              <p class="hint-text">Скажите что-нибудь: полоса должна двигаться.</p>
+              <div class="row">
+                <button id="onboarding-mic" class="btn small" type="button">Проверить микрофон</button>
+                <div class="bar grow-bar" role="meter" aria-label="Уровень микрофона" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="onboarding-level" class="fill"></div></div>
+              </div>
+              <p id="onboarding-mic-status" class="hint-text" role="status" aria-live="polite"></p>
+            </li>
+            <li>
+              <strong>Звук собеседников.</strong>
+              <p class="hint-text">При записи Windows спросит источник системного звука: это голоса в Zoom, Teams, Телемосте. Без него будет записан только ваш голос.</p>
+            </li>
+            <li>
+              <strong>Запись — Ctrl+Alt+R.</strong>
+              <p class="hint-text">Сочетание работает, даже если окно скрыто. Предупреждайте участников о записи.</p>
+            </li>
+            <li>
+              <strong>Заметки.</strong>
+              <p class="hint-text">Расшифровка работает без интернета. Для заметок нужна LLM: укажите адрес и ключ в настройках.</p>
+              <button id="onboarding-settings" class="btn small" type="button">Открыть настройки</button>
+            </li>
+          </ol>
+        </div>
+        <div class="modal-foot">
+          <button id="onboarding-help" class="btn" type="button">Справка</button>
+          <button id="onboarding-done" class="btn primary" type="button">Начать работу</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toasts" aria-live="polite"></div>
 
     <script src="renderer.js"></script>
   </body>

@@ -160,13 +160,13 @@ def test_to_markdown_contains_note_and_transcript():
 def test_store_migrations_and_reopen(tmp_path):
     path = tmp_path / "mas.db"
     store = Store(path, tmp_path / "audio")
-    assert store.schema_version == 3
+    assert store.schema_version == 5
     recording = store.create_recording("Миграции", "small")
     store.save_note(recording.id, "заметка")
     store.close()
 
     reopened = Store(path, tmp_path / "audio")
-    assert reopened.schema_version == 3
+    assert reopened.schema_version == 5
     assert reopened.get_recording(recording.id) is not None
     assert reopened.get_note(recording.id) == "заметка"
     reopened.close()
@@ -229,7 +229,7 @@ def test_iter_audio_blocks_reads_with_overlap(tmp_path):
 
 def test_chunks_are_written_before_stop(client, monkeypatch):
     """Кадры попадают в WAV сразу, а не копятся в памяти."""
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
 
     monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: _fake_provider())
 
@@ -251,7 +251,7 @@ def test_chunks_are_written_before_stop(client, monkeypatch):
 
 def test_silent_channel_is_not_sent_to_model(client, monkeypatch):
     """Тихий канал не тратит время модели, но его WAV остаётся."""
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
 
     calls: list[str] = []
 
@@ -286,7 +286,7 @@ def test_silent_channel_is_not_sent_to_model(client, monkeypatch):
 
 def test_silent_meeting_does_not_load_provider(client, monkeypatch):
     """Если оба канала тихие, модель не загружается."""
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
 
     def unexpected(*args, **kwargs):
         raise AssertionError("провайдер не нужен для тихой встречи")
@@ -308,7 +308,7 @@ def test_silent_meeting_does_not_load_provider(client, monkeypatch):
 
 def test_transcription_splits_audio_into_blocks(client, monkeypatch):
     """Длинный канал идёт блоками, тайминги сдвигаются на начало блока."""
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
 
     monkeypatch.setattr(server_module, "BLOCK_SECONDS", 0.4)
     monkeypatch.setattr(server_module, "BLOCK_OVERLAP_SECONDS", 0.1)
@@ -352,6 +352,9 @@ def test_store_replace_segments_updates_search(tmp_path):
 def client(tmp_path):
     app = create_app(tmp_path)
     with TestClient(app) as test_client:
+        # Внутренние эндпоинты требуют главный токен (ADR 0016).
+        token = (tmp_path / "api-token").read_text(encoding="utf-8").strip()
+        test_client.headers["Authorization"] = f"Bearer {token}"
         yield test_client
 
 
@@ -369,7 +372,7 @@ def _fake_provider(segments_by_channel=None):
 def test_config_reports_protocol_and_no_secrets(client, monkeypatch):
     monkeypatch.setenv("MAS_LLM_API_KEY", "super-secret")
     body = client.get("/config").json()
-    assert body["protocol"] == 2
+    assert body["protocol"] == 3
     assert body["llm"]["configured"] is True
     assert body["llm"]["key_source"] == "MAS_LLM_API_KEY"
     assert "super-secret" not in str(body)
@@ -394,7 +397,7 @@ def test_note_endpoint_requires_key(client, monkeypatch):
 
 
 def test_note_endpoint_saves_markdown(client, monkeypatch):
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
 
     monkeypatch.setenv("MAS_LLM_API_KEY", "key")
     monkeypatch.setattr(server_module, "generate_note", lambda *a, **k: "## Итоги\n\nГотово.")
@@ -419,7 +422,7 @@ def _wait_done(client, recording_id, timeout=10.0):
 
 
 def test_stop_saves_audio_and_auto_note(client, monkeypatch):
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
 
     monkeypatch.setenv("MAS_LLM_API_KEY", "key")
     monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: _fake_provider())
@@ -439,7 +442,7 @@ def test_stop_saves_audio_and_auto_note(client, monkeypatch):
 
 
 def test_stop_does_not_wait_for_transcription(client, monkeypatch):
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
 
     class SlowProvider:
         def transcribe(self, samples, sample_rate, channel):
@@ -462,7 +465,7 @@ def test_stop_does_not_wait_for_transcription(client, monkeypatch):
 
 
 def test_background_export_writes_daily_markdown(client, monkeypatch, tmp_path):
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
 
     export_dir = tmp_path / "desktop" / "MAS"
     monkeypatch.setenv("MAS_EXPORT_DIR", str(export_dir))
@@ -484,7 +487,7 @@ def test_background_export_writes_daily_markdown(client, monkeypatch, tmp_path):
 
 
 def test_retranscribe_uses_saved_audio(client, monkeypatch):
-    from mas_sidecar import server as server_module
+    from mas_sidecar import processing as server_module
 
     created = client.post("/recordings", json={"model_id": "small", "title": "Повтор"}).json()
     store = client.app.state.store
@@ -494,9 +497,12 @@ def test_retranscribe_uses_saved_audio(client, monkeypatch):
     new_segments = {"mic": [AsrSegment(text="новое", start=0.0, end=1.0, channel="mic")]}
     monkeypatch.setattr(server_module, "create_provider", lambda *a, **k: _fake_provider(new_segments))
 
+    # Повторная расшифровка — задание (REL-5): ответ сразу, текст после очереди.
     response = client.post(f"/recordings/{created['id']}/retranscribe", json={"model_id": "small"})
     assert response.status_code == 200
-    assert response.json()["segments"][0]["text"] == "новое"
+    assert response.json()["status"] == "queued"
+    body = _wait_done(client, created["id"])
+    assert body["segments"][0]["text"] == "новое"
     assert store.search("старое") == []
 
 

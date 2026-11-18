@@ -23,6 +23,21 @@ DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
 PROMPT_FILE = "meeting_default.md"
 
+# Шаблоны заметок (NOTES-1): идентификатор → файл промпта и подпись.
+TEMPLATES: dict[str, tuple[str, str]] = {
+    "meeting": ("meeting_default.md", "Встреча"),
+    "call": ("call.md", "Звонок с клиентом"),
+    "interview": ("interview.md", "Интервью"),
+}
+DEFAULT_TEMPLATE = "meeting"
+# Длинная расшифровка делится на части (NOTES-2). Предел в символах.
+DEFAULT_MAX_CHARS = 48000
+
+PART_PROMPT = """Ты помощник, который делает черновые заметки по части длинной встречи.
+Верни Markdown: факты, решения, задачи с ответственными и сроками, вопросы.
+Пиши только то, что есть в этой части. Не делай общих выводов: их сделают
+по всем частям сразу."""
+
 FALLBACK_PROMPT = """Ты помощник, который делает заметки по встрече на русском языке.
 Верни только Markdown: краткое резюме, решения, задачи с ответственными и
 сроками, открытые вопросы. Не выдумывай факты, которых нет в расшифровке."""
@@ -70,8 +85,20 @@ class LLMConfig:
         )
 
 
-def _prompt_path() -> Path:
-    return Path(__file__).resolve().with_name("prompts") / PROMPT_FILE
+def _prompt_path(template: str = DEFAULT_TEMPLATE) -> Path:
+    filename = TEMPLATES.get(template, TEMPLATES[DEFAULT_TEMPLATE])[0]
+    return Path(__file__).resolve().with_name("prompts") / filename
+
+
+def list_templates() -> list[dict]:
+    return [{"id": key, "label": label} for key, (_file, label) in TEMPLATES.items()]
+
+
+def max_chars() -> int:
+    try:
+        return max(2000, int(os.environ.get("MAS_LLM_MAX_CHARS", DEFAULT_MAX_CHARS)))
+    except ValueError:
+        return DEFAULT_MAX_CHARS
 
 
 def tls_verify() -> bool | str | ssl.SSLContext:
@@ -101,18 +128,19 @@ def tls_verify() -> bool | str | ssl.SSLContext:
         return True
 
 
-def load_system_prompt() -> str:
-    """Читает промпт из пакета. Если файла нет, работает встроенный текст."""
+def load_system_prompt(template: str = DEFAULT_TEMPLATE) -> str:
+    """Читает промпт шаблона из пакета. Если файла нет, работает встроенный текст."""
     try:
-        text = _prompt_path().read_text(encoding="utf-8").strip()
+        text = _prompt_path(template).read_text(encoding="utf-8").strip()
     except OSError:
         return FALLBACK_PROMPT
     return text or FALLBACK_PROMPT
 
 
-def _speaker(segment: Any) -> str:
+def _speaker(segment: Any, speakers: dict | None = None) -> str:
     channel = segment.get("channel") if isinstance(segment, dict) else getattr(segment, "channel", "")
-    return "Вы" if channel == "mic" else "Собеседник"
+    names = {"mic": "Вы", "system": "Собеседник", **(speakers or {})}
+    return names.get("mic" if channel == "mic" else "system", "Собеседник")
 
 
 def _text(segment: Any) -> str:
@@ -128,8 +156,12 @@ def _start(segment: Any) -> float:
         return 0.0
 
 
-def format_transcript(segments: list[Any]) -> str:
+def format_transcript(segments: list[Any], speakers: dict | None = None) -> str:
     """Собирает расшифровку в текст с таймкодами и метками говорящих."""
+    return "\n".join(transcript_lines(segments, speakers))
+
+
+def transcript_lines(segments: list[Any], speakers: dict | None = None) -> list[str]:
     lines: list[str] = []
     for segment in segments:
         text = _text(segment)
@@ -137,18 +169,39 @@ def format_transcript(segments: list[Any]) -> str:
             continue
         position = int(_start(segment))
         minutes, seconds = divmod(position, 60)
-        lines.append(f"[{minutes:02d}:{seconds:02d}] {_speaker(segment)}: {text}")
-    return "\n".join(lines)
+        lines.append(f"[{minutes:02d}:{seconds:02d}] {_speaker(segment, speakers)}: {text}")
+    return lines
 
 
-def build_messages(segments: list[Any], title: str) -> list[dict[str, str]]:
-    transcript = format_transcript(segments)
+def split_lines(lines: list[str], limit: int) -> list[str]:
+    """Делит строки на части не длиннее ``limit`` символов. Строку не режет."""
+    parts: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in lines:
+        if current and size + len(line) + 1 > limit:
+            parts.append("\n".join(current))
+            current, size = [], 0
+        current.append(line)
+        size += len(line) + 1
+    if current:
+        parts.append("\n".join(current))
+    return parts
+
+
+def build_messages(
+    segments: list[Any],
+    title: str,
+    template: str = DEFAULT_TEMPLATE,
+    speakers: dict | None = None,
+) -> list[dict[str, str]]:
+    transcript = format_transcript(segments, speakers)
     user = (
         f"Название встречи: {title.strip() or 'без названия'}\n\n"
         f"Расшифровка:\n{transcript}"
     )
     return [
-        {"role": "system", "content": load_system_prompt()},
+        {"role": "system", "content": load_system_prompt(template)},
         {"role": "user", "content": user},
     ]
 
@@ -158,8 +211,15 @@ def generate_note(
     title: str = "",
     config: LLMConfig | None = None,
     client: Any | None = None,
+    template: str = DEFAULT_TEMPLATE,
+    speakers: dict | None = None,
 ) -> str:
-    """Возвращает Markdown с заметками. Бросает ``NoteError`` при ошибке."""
+    """Возвращает Markdown с заметками. Бросает ``NoteError`` при ошибке.
+
+    Длинная расшифровка (больше ``MAS_LLM_MAX_CHARS`` символов) делится на
+    части. LLM делает черновик по каждой части, затем сводит черновики по
+    шаблону (NOTES-2).
+    """
     settings = config or LLMConfig.from_env()
     if not settings.configured:
         raise NoteError(
@@ -169,9 +229,49 @@ def generate_note(
     if not any(_text(segment) for segment in segments):
         raise NoteError("В расшифровке нет текста. Заметки не из чего собирать.")
 
+    if template not in TEMPLATES:
+        template = DEFAULT_TEMPLATE
+    lines = transcript_lines(segments, speakers)
+    limit = max_chars()
+    if sum(len(line) + 1 for line in lines) <= limit:
+        return _chat(build_messages(segments, title, template, speakers), settings, client)
+
+    parts = split_lines(lines, limit)
+    drafts: list[str] = []
+    for index, part in enumerate(parts, start=1):
+        drafts.append(
+            _chat(
+                [
+                    {"role": "system", "content": PART_PROMPT},
+                    {"role": "user", "content": f"Название встречи: {title.strip() or 'без названия'}\nЧасть {index} из {len(parts)}.\n\nРасшифровка:\n{part}"},
+                ],
+                settings,
+                client,
+            )
+        )
+    merged = "\n\n".join(f"### Часть {index}\n\n{draft}" for index, draft in enumerate(drafts, start=1))
+    return _chat(
+        [
+            {"role": "system", "content": load_system_prompt(template)},
+            {
+                "role": "user",
+                "content": (
+                    f"Название встречи: {title.strip() or 'без названия'}\n\n"
+                    f"Встреча длинная. Ниже черновые заметки по {len(parts)} частям по порядку. "
+                    "Сведи их в одни заметки по структуре. Убери повторы.\n\n" + merged
+                ),
+            },
+        ],
+        settings,
+        client,
+    )
+
+
+def _chat(messages: list[dict[str, str]], settings: LLMConfig, client: Any | None = None) -> str:
+    """Один вызов chat/completions. Бросает ``NoteError`` с понятным текстом."""
     payload = {
         "model": settings.model,
-        "messages": build_messages(segments, title),
+        "messages": messages,
         "temperature": 0.2,
     }
     http = client or httpx

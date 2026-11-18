@@ -31,3 +31,12 @@ ADR фиксируют решения, которые дорого менять:
 | [0013](0013-razvertyvanie-sidecar-na-linux.md) | Развёртывание sidecar на Linux-сервере | accepted | 2026-11-14 |
 | [0014](0014-pwa-v-sidecar.md) | PWA-клиент внутри sidecar | accepted | 2026-11-14 |
 | [0015](0015-publichnyy-dostup-cherez-tailscale-funnel.md) | Публичный HTTPS через Tailscale Funnel | accepted | 2026-11-14 |
+| [0016](0016-dostup-po-klyuchu-i-proverka-host.md) | Доступ по ключу ко всем данным и проверка Host | accepted | 2026-11-17 |
+| [0017](0017-api-v2-ochered-sobytiya-vebhuki.md) | API v2: очередь заданий, события и вебхуки | accepted | 2026-11-17 |
+| [0018](0018-zvonki-i-nogi.md) | Звонок как запись с двумя ногами | accepted | 2026-11-17 |
+| [0019](0019-stil-mai-v-zelenom.md) | Интерфейс в стиле семьи MAI с зелёным акцентом | accepted | 2026-11-17 |
+| [0020](0020-vkhod-s-telefona-po-qr.md) | Вход с телефона по QR-коду с отдельным ключом | accepted | 2026-11-18 |
+| [0021](0021-korzina-audit-i-predely.md) | Корзина, срок и источники ключей, аудит, предел частоты, копия | accepted | 2026-11-18 |
+| [0022](0022-zhivoy-tekst-v-okne.md) | Живой текст в окне во время записи | accepted | 2026-11-18 |
+| [0023](0023-shablony-i-dlinnye-zametki.md) | Шаблоны заметок и длинные встречи по частям | accepted | 2026-11-18 |
+| [0024](0024-diarizatsiya-odnogo-kanala.md) | Диаризация одного канала: отложить, план | proposed | 2026-11-18 |

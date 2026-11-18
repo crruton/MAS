@@ -12,6 +12,7 @@ const {
   dialog,
   powerSaveBlocker,
   shell,
+  clipboard,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -49,6 +50,10 @@ const DEFAULT_SETTINGS = {
   autoStart: true,
   // Держать модель в памяти: первая фраза не ждёт загрузку.
   keepModel: true,
+  // Живой текст во время записи (UX-19). Нагружает процессор: выключен.
+  liveText: false,
+  // Публичный адрес MAS для телефона (Funnel или Caddy), для QR-кода.
+  phoneUrl: '',
 };
 
 let win = null;
@@ -195,8 +200,8 @@ function makeCircleIcon(color) {
 }
 
 const ICONS = {
-  idle: makeCircleIcon([61, 220, 132]),
-  recording: makeCircleIcon([255, 92, 92]),
+  idle: makeCircleIcon([47, 210, 122]),
+  recording: makeCircleIcon([248, 113, 113]),
 };
 
 function trayMenu() {
@@ -297,7 +302,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'MAS',
-    backgroundColor: '#080b09',
+    backgroundColor: '#0f1117',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -305,6 +310,15 @@ function createWindow() {
       nodeIntegration: false,
       autoplayPolicy: 'no-user-gesture-required',
     },
+  });
+  // Окно показывает только свой интерфейс (SEC-9). Внешние ссылки
+  // открываются в браузере, переходы внутри окна запрещены.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) event.preventDefault();
   });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
@@ -445,6 +459,38 @@ ipcMain.handle('recordings:delete', async (_event, id) => {
   }
 });
 
+ipcMain.handle('recordings:restore', async (_event, id) => {
+  try {
+    return await requireSidecar().request(`/recordings/${id}/restore`, { method: 'POST' });
+  } catch (error) {
+    return { error: error.message };
+  }
+});
+
+ipcMain.handle('recordings:deletePermanent', async (_event, id) => {
+  try {
+    return await requireSidecar().request(`/recordings/${id}?permanent=true`, { method: 'DELETE' });
+  } catch (error) {
+    return { error: error.message };
+  }
+});
+
+ipcMain.handle('trash:list', async () => {
+  try {
+    return await requireSidecar().request('/trash');
+  } catch (error) {
+    return { error: error.message, recordings: [] };
+  }
+});
+
+ipcMain.handle('recordings:live', async (_event, id) => {
+  try {
+    return await requireSidecar().request(`/recordings/${id}/live`, { timeout: 5000 });
+  } catch (error) {
+    return { error: error.message, segments: [] };
+  }
+});
+
 ipcMain.handle('recordings:rename', async (_event, id, title) => {
   try {
     return await requireSidecar().request(`/recordings/${id}`, {
@@ -457,9 +503,10 @@ ipcMain.handle('recordings:rename', async (_event, id, title) => {
   }
 });
 
-ipcMain.handle('notes:generate', async (_event, id) => {
+ipcMain.handle('notes:generate', async (_event, id, template) => {
   try {
-    return await requireSidecar().request(`/recordings/${id}/note`, {
+    const query = ['meeting', 'call', 'interview'].includes(template) ? `?template=${template}` : '';
+    return await requireSidecar().request(`/recordings/${id}/note${query}`, {
       method: 'POST',
       timeout: 180000,
     });
@@ -567,6 +614,84 @@ ipcMain.handle('app:openExportDir', async () => {
   return shell.openPath(EXPORT_DIR);
 });
 
+// --- IPC: интеграции (ADR 0017) ---
+// Токен не уходит в окно: копирование идёт в главном процессе.
+ipcMain.handle('app:apiInfo', async () => ({
+  url: sidecar && sidecar.ready ? sidecar.baseUrl : null,
+  tokenPath: path.join(sidecar ? sidecar.dataPath : DATA_DIR, 'api-token'),
+  audiosocket: sidecar && sidecar.audiosocket ? `tcp://${sidecar.audiosocket}` : null,
+}));
+ipcMain.handle('app:copyToken', async () => {
+  const token = sidecar ? sidecar.readToken() : null;
+  if (!token) return false;
+  clipboard.writeText(token);
+  return true;
+});
+ipcMain.handle('app:copyText', async (_event, text) => {
+  if (typeof text !== 'string' || text.length > 2000) return false;
+  clipboard.writeText(text);
+  return true;
+});
+ipcMain.handle('app:openLog', async () => shell.openPath(LOG_FILE));
+
+/**
+ * Вход с телефона по QR-коду (SEC-10, ADR 0020). MAS выпускает отдельный
+ * ключ «Телефон»: только записи с источником mobile, срок 365 дней. Главный
+ * токен в QR не попадает. Значение ключа живёт только в картинке.
+ */
+ipcMain.handle('phone:pair', async (_event, publicUrl) => {
+  const base = String(publicUrl || settings.phoneUrl || '').trim().replace(/\/+$/, '');
+  if (!/^https:\/\//i.test(base)) {
+    return { error: 'Нужен публичный адрес HTTPS: телефон не откроет 127.0.0.1. Настройте Tailscale Funnel или Caddy.' };
+  }
+  try {
+    const stamp = new Date().toLocaleDateString('ru-RU');
+    const created = await requireSidecar().request('/api/v2/keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: `Телефон ${stamp}`,
+        scopes: ['transcribe', 'recordings:read', 'recordings:write'],
+        sources: ['mobile'],
+        expires_in_days: 365,
+      }),
+    });
+    if (base !== settings.phoneUrl) writeSettings({ phoneUrl: base });
+    const QRCode = require('qrcode');
+    const link = `${base}/app/#token=${encodeURIComponent(created.key)}`;
+    const image = await QRCode.toDataURL(link, { margin: 2, width: 280, errorCorrectionLevel: 'M' });
+    return { image, url: `${base}/app/`, keyId: created.id, expiresAt: created.expires_at };
+  } catch (error) {
+    return { error: error.message };
+  }
+});
+
+/** Справка внутри приложения (DOC-5): страницы docs/user-guide. */
+const HELP_DIR = path.join(__dirname, '..', 'docs', 'user-guide');
+ipcMain.handle('help:list', async () => {
+  try {
+    return fs
+      .readdirSync(HELP_DIR)
+      .filter((name) => name.endsWith('.md'))
+      .sort()
+      .map((name) => {
+        const text = fs.readFileSync(path.join(HELP_DIR, name), 'utf8');
+        const title = (text.match(/^#\s+(.+)$/m) || [null, name])[1];
+        return { name, title };
+      });
+  } catch (error) {
+    return [];
+  }
+});
+ipcMain.handle('help:read', async (_event, name) => {
+  if (typeof name !== 'string' || !/^[\w.-]+\.md$/.test(name)) return { error: 'Нет такой страницы' };
+  try {
+    return { name, text: fs.readFileSync(path.join(HELP_DIR, name), 'utf8') };
+  } catch {
+    return { error: 'Нет такой страницы' };
+  }
+});
+
 ipcMain.handle('app:quit', () => {
   isQuitting = true;
   app.quit();
@@ -577,6 +702,9 @@ ipcMain.on('recording:state', (_event, value) => setRecordingState(value));
 // --- Запись ---
 
 const writers = new Map();
+// Очередь отправки кадров на канал: Promise последнего кадра.
+const chunkQueues = new Map();
+let droppedChunks = 0;
 
 ipcMain.handle('capture:start', async (_event, config) => {
   sampleRate = config?.sampleRate || 48000;
@@ -595,13 +723,15 @@ ipcMain.handle('capture:start', async (_event, config) => {
 
   // Пытаемся создать запись в sidecar. Если он недоступен, пишем только WAV.
   currentRecordingId = null;
+  droppedChunks = 0;
+  chunkQueues.clear();
   let sidecarError = null;
   try {
     await requireSidecar().waitReady(20000);
     const created = await requireSidecar().request('/recordings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, model_id: modelId }),
+      body: JSON.stringify({ title, model_id: modelId, live: Boolean(settings.liveText) }),
     });
     currentRecordingId = created.id;
   } catch (error) {
@@ -617,6 +747,7 @@ ipcMain.handle('capture:start', async (_event, config) => {
     bits: BITS,
     recordingId: currentRecordingId,
     sidecarError,
+    live: Boolean(settings.liveText) && Boolean(currentRecordingId),
   };
 });
 
@@ -631,16 +762,32 @@ ipcMain.on('capture:chunk', (_event, channel, buffer) => {
   if (w.firstT === null) w.firstT = now;
   w.lastT = now;
 
-  // Параллельно отправляем кадр в sidecar. Ошибку сети не пробрасываем:
-  // WAV уже записан, потеря кадра в sidecar не теряет аудио.
+  // Кадр уходит в sidecar через очередь канала: следующий кадр ждёт
+  // предыдущий, поэтому порядок звука не нарушается (REL-1). Ошибку сети не
+  // пробрасываем: WAV уже записан, потеря кадра в sidecar не теряет аудио.
   if (currentRecordingId && sidecar && sidecar.ready) {
-    fetch(`${sidecar.baseUrl}/recordings/${currentRecordingId}/chunk?channel=${channel}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: chunk,
-    }).catch(() => {});
+    const recordingId = currentRecordingId;
+    const target = sidecar;
+    const previous = chunkQueues.get(channel) || Promise.resolve();
+    const next = previous.then(async () => {
+      const ok = await target.sendChunk(recordingId, channel, chunk);
+      if (!ok) {
+        droppedChunks += 1;
+        if (droppedChunks === 1 || droppedChunks % 50 === 0) {
+          logToFile(`Кадры не дошли до sidecar: ${droppedChunks}. WAV в recordings сохранён.`);
+        }
+      }
+    });
+    chunkQueues.set(channel, next);
   }
 });
+
+/** Ждёт, пока все кадры уйдут в sidecar. Нужно перед командой stop. */
+async function flushChunkQueues(timeoutMs = 15000) {
+  const pending = Promise.all([...chunkQueues.values()]);
+  await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, timeoutMs))]);
+  chunkQueues.clear();
+}
 
 ipcMain.handle('capture:stop', async () => {
   const result = {};

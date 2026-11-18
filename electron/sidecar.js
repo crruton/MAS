@@ -16,7 +16,8 @@ const fs = require('node:fs');
  */
 
 const START_TIMEOUT_MS = 30000;
-const EXPECTED_PROTOCOL = 2;
+// Протокол 3: внутренние эндпоинты требуют главный токен (ADR 0016).
+const EXPECTED_PROTOCOL = 3;
 
 class Sidecar {
   constructor(options = {}) {
@@ -30,6 +31,33 @@ class Sidecar {
     this.lastError = null;
     this.protocol = null;
     this.logs = [];
+    this.token = null;
+    this.audiosocket = null;
+  }
+
+  /** Каталог данных sidecar: там лежит главный токен api-token. */
+  get dataPath() {
+    return process.env.MAS_DATA_DIR || this.dataDir || path.join(this.root, 'data');
+  }
+
+  /**
+   * Читает главный токен. Sidecar создаёт файл при первом запуске, поэтому
+   * чтение идёт после строки PORT=. Внутренние эндпоинты без токена
+   * отвечают 401 (ADR 0016).
+   */
+  readToken() {
+    try {
+      const value = fs.readFileSync(path.join(this.dataPath, 'api-token'), 'utf8').trim();
+      if (value) this.token = value;
+    } catch {
+      // Файла ещё нет: sidecar его создаст.
+    }
+    return this.token;
+  }
+
+  authHeaders(extra = {}) {
+    const token = this.token || this.readToken();
+    return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra };
   }
 
   get baseUrl() {
@@ -78,7 +106,7 @@ class Sidecar {
       ...this.extraEnv,
       PYTHONUNBUFFERED: '1',
       PYTHONIOENCODING: 'utf-8',
-      MAS_DATA_DIR: process.env.MAS_DATA_DIR || this.dataDir || path.join(this.root, 'data'),
+      MAS_DATA_DIR: this.dataPath,
     };
 
     this.process = spawn(target.cmd, target.args, {
@@ -92,6 +120,8 @@ class Sidecar {
         this._log(line);
         const match = line.match(/^PORT=(\d+)$/);
         if (match) this.port = Number(match[1]);
+        const socketLine = line.match(/^AUDIOSOCKET=(\S+)$/);
+        if (socketLine) this.audiosocket = socketLine[1];
       }
     });
 
@@ -121,6 +151,7 @@ class Sidecar {
           });
           if (response.ok) {
             const body = await response.json();
+            this.readToken();
             this.protocol = body.protocol ?? null;
             this.ready = true;
             this.lastError = null;
@@ -174,6 +205,7 @@ class Sidecar {
     }
     const response = await fetch(`${this.baseUrl}${pathname}`, {
       ...options,
+      headers: this.authHeaders(options.headers || {}),
       signal: AbortSignal.timeout(options.timeout || 120000),
     });
     if (!response.ok) {
@@ -184,7 +216,9 @@ class Sidecar {
       } catch {
         // Тело не JSON, оставляем код.
       }
-      throw new Error(detail);
+      const error = new Error(detail);
+      error.status = response.status;
+      throw error;
     }
     return response;
   }
@@ -197,6 +231,31 @@ class Sidecar {
   async requestText(pathname, options = {}) {
     const response = await this._fetch(pathname, options);
     return response.text();
+  }
+
+  /**
+   * Отправляет PCM-кадр. Ошибку сети повторяет до трёх раз (REL-10).
+   * Вызывающий код ставит кадры в очередь: порядок сохраняется (REL-1).
+   */
+  async sendChunk(recordingId, channel, chunk) {
+    if (!this.ready || !this.baseUrl) return false;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const response = await fetch(`${this.baseUrl}/recordings/${recordingId}/chunk?channel=${channel}`, {
+          method: 'POST',
+          headers: this.authHeaders({ 'Content-Type': 'application/octet-stream' }),
+          body: chunk,
+          signal: AbortSignal.timeout(10000),
+        });
+        if (response.ok) return true;
+        // 4xx не исправится повтором: запись завершена или удалена.
+        if (response.status >= 400 && response.status < 500) return false;
+      } catch {
+        // Сеть или таймаут: повторяем.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
+    }
+    return false;
   }
 
   stop() {

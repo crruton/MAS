@@ -169,6 +169,8 @@ OpenRouter, Ollama, LM Studio, vLLM и другие серверы с
 | `calls.py` | звонки, ноги, автозавершение |
 | `media.py` | разбор файлов, ffmpeg, скачивание по ссылке |
 | `api_v2.py` | роутер `/api/v2`, problem+json, Idempotency-Key |
+| `live.py` | живой текст во время записи (ADR 0022) |
+| `ratelimit.py` | предел частоты для ключей сервисов (ADR 0021) |
 
 Все потоки делят одно соединение SQLite под замком в режиме WAL.
 

@@ -1,6 +1,6 @@
 # Интеграционный API v2
 
-Актуально на 2026-11-17. Версия MAS 0.3.0.
+Актуально на 2026-11-18. Версия MAS 0.3.0.
 
 API v2 подключает к MAS другие сервисы: телефонию, CRM, таск-трекеры,
 скрипты. MAS сам сообщает о готовых расшифровках через вебхуки и поток
@@ -14,6 +14,11 @@ API v2 подключает к MAS другие сервисы: телефони
 | Узнать о готовности | вебхук или `GET /api/v2/events` (SSE) |
 | Забрать текст и заметки | `GET /api/v2/recordings/{id}/transcript`, `/note` |
 | Выдать сервису ключ с правами | `POST /api/v2/keys` |
+| Вернуть удалённую запись | `POST /api/v2/recordings/{id}/restore` |
+| Сделать копию базы | `POST /api/v2/admin/backup` |
+
+Готовые клиенты без зависимостей — [clients/](../clients/README.md):
+Python и JavaScript.
 
 Машиночитаемая схема — [openapi-v2.json](openapi-v2.json). Её собирает
 команда `npm run api:schema`.
@@ -88,6 +93,7 @@ Sidecar принимает только запросы с `Host` из списк
 | 415 | `unsupported_media` | формат звука не поддержан |
 | 421 | `misdirected` | чужой `Host` |
 | 422 | `validation_error` | поле не прошло проверку |
+| 429 | `rate_limited` | ключ превысил `MAS_RATE_LIMIT`; ждать `Retry-After` секунд |
 | 502 | `upstream_error` | ошибка модели или LLM |
 | 503 | `unavailable` | модель недоступна |
 
@@ -170,6 +176,8 @@ Sidecar принимает только запросы с `Host` из списк
 | `metadata` | нет | JSON-объект строкой, до 16 КБ |
 | `speakers` | нет | JSON-объект строкой |
 | `notes` | нет | `true` — собрать заметки, если LLM настроена (по умолчанию) |
+| `note_template` | нет | шаблон заметок: `meeting`, `call`, `interview` |
+| `split_stereo` | нет | `true` — левый канал стерео в `mic`, правый в `system` |
 
 ```bash
 curl -sS http://127.0.0.1:8765/api/v2/recordings \
@@ -215,6 +223,7 @@ MAS скачивает файл в фоне. Хост ссылки должен 
 | `external_id` | точное совпадение |
 | `since`, `until` | время начала, секунды Unix |
 | `limit`, `cursor` | страницы |
+| `deleted` | `true` — только корзина |
 
 ### `GET /api/v2/recordings/{id}`
 
@@ -227,8 +236,13 @@ MAS скачивает файл в фоне. Хост ссылки должен 
 
 ### `DELETE /api/v2/recordings/{id}`
 
-Удаляет запись, текст, заметки и аудио. Ответ `204`. Право
-`recordings:write`.
+Переносит запись в корзину. Ответ `204`. Право `recordings:write`. Запись в
+корзине не видна в списке, поиске и карточке. Через `MAS_TRASH_DAYS` дней
+(30) MAS удаляет её вместе с аудио. `?permanent=true` удаляет сразу.
+
+### `POST /api/v2/recordings/{id}/restore`
+
+Возвращает запись из корзины. Событие `recording.restored`.
 
 ### `GET /api/v2/recordings/{id}/transcript`
 
@@ -246,7 +260,17 @@ MAS скачивает файл в фоне. Хост ссылки должен 
 ### `POST /api/v2/recordings/{id}/note`
 
 Ставит сборку заметок в очередь. Ответ `202` и задание. Если LLM не
-настроена — `503`.
+настроена — `503`. Тело `{"template": "call"}` выбирает шаблон.
+
+| Шаблон | Для чего |
+|---|---|
+| `meeting` | рабочая встреча: кратко, решения, задачи, вопросы |
+| `call` | звонок с клиентом: потребность, договорённости, следующий шаг, настроение |
+| `interview` | интервью: ответы по темам, цитаты, что уточнить |
+
+Без шаблона: `metadata.note_template` записи, для телефонии — `call`, иначе
+`meeting`. Список — `GET /api/v2/note-templates`. Расшифровка длиннее
+`MAS_LLM_MAX_CHARS` символов обрабатывается по частям.
 
 ### `POST /api/v2/recordings/{id}/retranscribe`
 
@@ -295,7 +319,8 @@ WAV канала `mic` или `system`. Право `recordings:read`.
 | `recording.status_changed` | статус изменился |
 | `recording.completed` | расшифровка готова (`done`) |
 | `recording.failed` | обработка не удалась |
-| `recording.deleted` | запись удалена |
+| `recording.deleted` | запись в корзине или удалена (`permanent`) |
+| `recording.restored` | запись возвращена из корзины |
 | `note.ready` | заметки собраны |
 | `note.failed` | LLM вернула ошибку |
 | `call.started` | звонок зарегистрирован |
@@ -403,7 +428,8 @@ def verify(secret: str, body: bytes, timestamp: str, signature: str) -> bool:
 }
 ```
 
-Ответ `201`:
+Ответ `201` (поле `consent_notice` — текст напоминания оператору о
+согласии клиента на запись, `MAS_CONSENT_NOTICE`):
 
 ```json
 {
@@ -455,7 +481,7 @@ def verify(secret: str, body: bytes, timestamp: str, signature: str) -> bool:
 | Метод | Путь | Назначение |
 |---|---|---|
 | GET | `/api/v2/keys` | список без значений |
-| POST | `/api/v2/keys` | создать: `name`, `scopes` |
+| POST | `/api/v2/keys` | создать: `name`, `scopes`, `expires_in_days`, `sources` |
 | DELETE | `/api/v2/keys/{id}` | отозвать |
 
 Право `admin`. Ответ на создание содержит `key` один раз:
@@ -487,6 +513,11 @@ def verify(secret: str, body: bytes, timestamp: str, signature: str) -> bool:
 | `MAS_FETCH_ALLOW` | — | хосты для `audio_url` через запятую |
 | `MAS_WEBHOOK_TIMEOUT_S` | `10` | таймаут доставки вебхука |
 | `MAS_PUBLIC_URL` | — | внешний адрес для ссылок `stream` в ответах |
+| `MAS_RATE_LIMIT` | `600` | запросов в минуту на ключ сервиса; `0` — без предела |
+| `MAS_TRASH_DAYS` | `30` | сколько дней запись лежит в корзине |
+| `MAS_BACKUP_KEEP` | `7` | сколько резервных копий хранить |
+| `MAS_LLM_MAX_CHARS` | `48000` | порог заметок по частям |
+| `MAS_CONSENT_NOTICE` | текст по умолчанию | напоминание о согласии в `call.started` |
 
 ## Проверено
 
@@ -500,3 +531,37 @@ CRM связка не проверена.
   FreeSWITCH и облачных АТС.
 - [ADR 0017](adr/0017-api-v2-ochered-sobytiya-vebhuki.md) — решение по API v2.
 - [ADR 0018](adr/0018-zvonki-i-nogi.md) — модель звонка.
+
+## Срок и источники ключей
+
+```json
+{"name": "crm", "scopes": ["recordings:read"], "sources": ["telephony"], "expires_in_days": 90}
+```
+
+- `expires_in_days` — срок действия. Истёкший ключ получает `401`.
+- `sources` — какие записи видит ключ. Чужая запись — `404`, создание записи
+  с чужим источником — `403`, события чужих записей не приходят.
+
+## Аудит
+
+`GET /api/v2/audit?limit=100&before=<id>` — право `admin`. Журнал
+действий: создание и отзыв ключей, изменения вебхуков, удаление, возврат и
+очистка записей, резервные копии.
+
+```json
+{"items": [{"id": 12, "at": 1763400000.0, "principal": "k-3f9a12bc", "action": "recording.delete",
+            "target": "a1b2c3d4e5f6", "detail": {"permanent": false}}]}
+```
+
+## Резервная копия
+
+`POST /api/v2/admin/backup` — право `admin`. Копирует базу в
+`<данные>/backups/mas-ГГГГММДД-ЧЧММСС.db` через backup API SQLite: копия
+согласована даже во время записи. Хранятся последние `MAS_BACKUP_KEEP`
+копий. Аудио в копию не входит: папка `audio/` копируется отдельно.
+
+## Предел частоты
+
+Ключ сервиса делает не больше `MAS_RATE_LIMIT` запросов в минуту. Сверх
+предела — `429`, заголовок `Retry-After` и `code: rate_limited`. Главный
+токен не ограничен. Клиенты из `clients/` повторяют запрос сами.

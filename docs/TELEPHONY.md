@@ -167,7 +167,7 @@ PY
 
 | Событие | Когда использовать |
 |---|---|
-| `call.started` | показать оператору карточку «идёт запись» |
+| `call.started` | показать оператору карточку «идёт запись» и `consent_notice` — напоминание предупредить клиента |
 | `call.ended` | закрыть карточку |
 | `recording.completed` | забрать текст: `GET /api/v2/recordings/{id}/transcript?format=txt` |
 | `note.ready` | забрать заметки: `GET /api/v2/recordings/{id}/note` |

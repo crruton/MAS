@@ -16,6 +16,7 @@ EVENT_TYPES = (
     "recording.completed",
     "recording.failed",
     "recording.deleted",
+    "recording.restored",
     "note.ready",
     "note.failed",
     "call.started",

@@ -344,16 +344,29 @@ class IntegrationMixin:
     # --- Ключи ---
 
     @locked
-    def create_api_key(self, name: str, scopes: list[str]) -> dict:
+    def create_api_key(
+        self,
+        name: str,
+        scopes: list[str],
+        expires_at: float | None = None,
+        sources: list[str] | None = None,
+    ) -> dict:
         key_id = "k-" + secrets.token_hex(4)
         value = f"mas_{key_id[2:]}_{secrets.token_urlsafe(32)}"
         now = time.time()
+        source_list = sorted(set(sources)) if sources is not None else None
         self._conn.execute(
-            "INSERT INTO api_keys (id, name, hash, scopes, created_at) VALUES (?, ?, ?, ?, ?)",
-            (key_id, name, hash_key(value), json.dumps(sorted(set(scopes))), now),
+            "INSERT INTO api_keys (id, name, hash, scopes, created_at, expires_at, sources) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                key_id, name, hash_key(value), json.dumps(sorted(set(scopes))), now, expires_at,
+                json.dumps(source_list) if source_list is not None else None,
+            ),
         )
         self._conn.commit()
-        return {"id": key_id, "name": name, "scopes": sorted(set(scopes)), "key": value, "created_at": now}
+        return {
+            "id": key_id, "name": name, "scopes": sorted(set(scopes)), "key": value, "created_at": now,
+            "expires_at": expires_at, "sources": source_list,
+        }
 
     @locked
     def find_api_key(self, value: str) -> dict | None:
@@ -362,25 +375,37 @@ class IntegrationMixin:
         ).fetchone()
         if row is None:
             return None
+        # Ключ с истёкшим сроком не работает (SEC-12).
+        if row["expires_at"] is not None and row["expires_at"] <= time.time():
+            return None
         now = time.time()
         # Время последнего использования пишем не чаще раза в минуту.
         if not row["last_used_at"] or now - row["last_used_at"] > 60:
             self._conn.execute("UPDATE api_keys SET last_used_at = ? WHERE id = ?", (now, row["id"]))
             self._conn.commit()
-        return {"id": row["id"], "name": row["name"], "scopes": json.loads(row["scopes"])}
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "scopes": json.loads(row["scopes"]),
+            "sources": json.loads(row["sources"]) if row["sources"] else None,
+        }
 
     @locked
     def list_api_keys(self) -> list[dict]:
         rows = self._conn.execute(
-            "SELECT id, name, scopes, created_at, last_used_at, revoked_at FROM api_keys ORDER BY created_at"
+            "SELECT id, name, scopes, created_at, last_used_at, revoked_at, expires_at, sources FROM api_keys ORDER BY created_at"
         ).fetchall()
+        now = time.time()
         return [
             {
                 "id": row["id"],
                 "name": row["name"],
                 "scopes": json.loads(row["scopes"]),
+                "sources": json.loads(row["sources"]) if row["sources"] else None,
                 "created_at": row["created_at"],
                 "last_used_at": row["last_used_at"],
+                "expires_at": row["expires_at"],
+                "expired": row["expires_at"] is not None and row["expires_at"] <= now,
                 "revoked": row["revoked_at"] is not None,
             }
             for row in rows
@@ -393,6 +418,33 @@ class IntegrationMixin:
         )
         self._conn.commit()
         return cursor.rowcount > 0
+
+    # --- Журнал аудита (SEC-12) ---
+
+    @locked
+    def audit(self, principal: str, action: str, target: str | None = None, detail: dict | None = None) -> None:
+        self._conn.execute(
+            "INSERT INTO audit (at, principal, action, target, detail) VALUES (?, ?, ?, ?, ?)",
+            (time.time(), principal, action, target, json.dumps(detail or {}, ensure_ascii=False)),
+        )
+        self._conn.commit()
+
+    @locked
+    def list_audit(self, limit: int = 100, before: int | None = None) -> list[dict]:
+        sql = "SELECT * FROM audit"
+        values: list = []
+        if before:
+            sql += " WHERE id < ?"
+            values.append(before)
+        sql += " ORDER BY id DESC LIMIT ?"
+        values.append(limit)
+        return [
+            {
+                "id": row["id"], "at": row["at"], "principal": row["principal"], "action": row["action"],
+                "target": row["target"], "detail": json.loads(row["detail"] or "{}"),
+            }
+            for row in self._conn.execute(sql, values).fetchall()
+        ]
 
     # --- Idempotency-Key ---
 

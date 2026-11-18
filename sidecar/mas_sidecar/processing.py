@@ -20,7 +20,7 @@ from .events import EventBus
 from .export import write_export
 from .media import MediaError, decode_channels, download, to_mono
 from .models import DEFAULT_MODEL_ID, availability, get_model
-from .notes import LLMConfig, NoteError, generate_note
+from .notes import DEFAULT_TEMPLATE, TEMPLATES, LLMConfig, NoteError, generate_note
 from .providers import AsrError, create_provider
 from .store import ACTIVE_STATUSES, AudioInfo, Store, iter_audio_blocks, repair_wav
 from .types import AsrResult, AsrSegment, merge_channels
@@ -66,6 +66,10 @@ class Processor:
         self._thread: threading.Thread | None = None
         self.current_job: str | None = None
         self._last_prune = 0.0
+        try:
+            self.trash_days = max(1, int(os.environ.get("MAS_TRASH_DAYS", "30")))
+        except ValueError:
+            self.trash_days = 30
 
     # --- Поток ---
 
@@ -88,7 +92,13 @@ class Processor:
         if now - self._last_prune < 86400:
             return 0
         self._last_prune = now
-        return self.store.prune_events()
+        removed = self.store.prune_events()
+        # Корзина: записи старше MAS_TRASH_DAYS удаляются вместе с аудио.
+        for recording_id in self.store.expired_trash(self.trash_days * 86400):
+            self.store.delete_recording(recording_id)
+            self.store.audit("system", "recording.purge", recording_id)
+            self.bus.emit("recording.deleted", {"recording": {"id": recording_id}, "permanent": True}, recording_id)
+        return removed
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -305,7 +315,14 @@ class Processor:
             return None
         return str(path)
 
-    def make_note(self, recording_id: str, *, raise_errors: bool = False) -> tuple[str | None, str | None]:
+    def note_template(self, recording, template: str | None = None) -> str:
+        """Шаблон заметок: явный, из metadata.note_template, по источнику."""
+        for candidate in (template, (recording.metadata or {}).get("note_template")):
+            if candidate in TEMPLATES:
+                return candidate
+        return "call" if recording.source == "telephony" else DEFAULT_TEMPLATE
+
+    def make_note(self, recording_id: str, *, raise_errors: bool = False, template: str | None = None) -> tuple[str | None, str | None]:
         """Собирает заметки. Ошибка LLM не ломает расшифровку."""
         recording = self.store.get_recording(recording_id)
         segments = self.store.get_segments(recording_id)
@@ -319,14 +336,23 @@ class Processor:
                 raise JobError("Нет ключа LLM. Задайте адрес и ключ в настройках.")
             return None, None
         try:
-            markdown = generate_note(segments, recording.title, config=config)
+            markdown = generate_note(
+                segments,
+                recording.title,
+                config=config,
+                template=self.note_template(recording, template),
+                speakers=recording.speakers or None,
+            )
         except NoteError as error:
             self.bus.recording("note.failed", recording, error=str(error))
             if raise_errors:
                 raise JobError(str(error)) from error
             return None, str(error)
         self.store.save_note(recording_id, markdown)
-        self.bus.recording("note.ready", self.store.get_recording(recording_id), model=config.model)
+        self.bus.recording(
+            "note.ready", self.store.get_recording(recording_id), model=config.model,
+            template=self.note_template(recording, template),
+        )
         return markdown, None
 
     # --- Обработчики заданий ---
@@ -368,7 +394,7 @@ class Processor:
 
     def _job_note(self, job: dict) -> None:
         recording = self._recording_or_skip(job)
-        self.make_note(recording.id, raise_errors=True)
+        self.make_note(recording.id, raise_errors=True, template=job["payload"].get("template"))
         self.export(recording.id)
 
     def _job_fetch(self, job: dict) -> None:

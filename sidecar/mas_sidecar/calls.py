@@ -18,6 +18,13 @@ from .streaming import STREAM_RATE
 
 LEGS = {"operator": "mic", "client": "system"}
 DEFAULT_SPEAKERS = {"mic": "Оператор", "system": "Клиент"}
+# Напоминание о согласии на запись (TEL-10). Текст уходит в событие
+# call.started и в ответ POST /api/v2/calls: CRM показывает его оператору.
+DEFAULT_CONSENT_NOTICE = "Предупредите клиента, что разговор записывается и расшифровывается."
+
+
+def consent_notice() -> str:
+    return os.environ.get("MAS_CONSENT_NOTICE", DEFAULT_CONSENT_NOTICE).strip()
 
 
 class CallError(RuntimeError):
@@ -80,7 +87,7 @@ class CallManager:
         with self._lock:
             self._writers[recording.id] = {}
         self.bus.recording("recording.created", recording)
-        self.bus.recording("call.started", recording, legs=list(legs))
+        self.bus.recording("call.started", recording, legs=list(legs), consent_notice=consent_notice())
         return recording, legs
 
     def is_call(self, recording_id: str) -> bool:

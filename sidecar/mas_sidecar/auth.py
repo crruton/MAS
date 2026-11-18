@@ -36,9 +36,14 @@ class Principal:
     id: str
     name: str
     scopes: frozenset[str] = field(default_factory=frozenset)
+    # Источники записей, которые видит ключ (API-16). None — все.
+    sources: frozenset[str] | None = None
 
     def allows(self, scope: str) -> bool:
         return "admin" in self.scopes or scope in self.scopes
+
+    def can_see(self, source: str | None) -> bool:
+        return self.sources is None or (source or "desktop") in self.sources
 
 
 def allowed_hosts() -> set[str]:
@@ -83,7 +88,13 @@ def resolve(app, value: str | None) -> Principal | None:
     found = store.find_api_key(value)
     if not found:
         return None
-    return Principal(found["id"], found["name"], frozenset(found["scopes"]))
+    sources = found.get("sources")
+    return Principal(
+        found["id"],
+        found["name"],
+        frozenset(found["scopes"]),
+        frozenset(sources) if sources is not None else None,
+    )
 
 
 def principal_for(request: Request) -> Principal | None:

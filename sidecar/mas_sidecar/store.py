@@ -176,11 +176,30 @@ CREATE TABLE IF NOT EXISTS call_legs (
 CREATE INDEX IF NOT EXISTS idx_call_legs_recording ON call_legs(recording_id);
 """
 
+# Версия 5: корзина (UX-17), срок и источники ключей (SEC-12, API-16),
+# журнал аудита (SEC-12). См. ADR 0021.
+SCHEMA_V5 = """
+ALTER TABLE recordings ADD COLUMN deleted_at REAL;
+CREATE INDEX IF NOT EXISTS idx_recordings_deleted ON recordings(deleted_at);
+ALTER TABLE api_keys ADD COLUMN expires_at REAL;
+ALTER TABLE api_keys ADD COLUMN sources TEXT;
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    principal TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT,
+    detail TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at);
+"""
+
 MIGRATIONS: dict[int, str] = {
     1: SCHEMA_V1,
     2: SCHEMA_V2,
     3: SCHEMA_V3,
     4: SCHEMA_V4,
+    5: SCHEMA_V5,
 }
 
 # Статусы, в которых запись ждёт или проходит обработку. После сбоя процесса
@@ -204,6 +223,7 @@ class Recording:
     metadata: dict | None = None
     speakers: dict | None = None
     updated_at: float | None = None
+    deleted_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -581,7 +601,7 @@ class Store(IntegrationMixin):
 
     def list_recordings(self, limit: int = 100) -> list[Recording]:
         rows = self._conn.execute(
-            "SELECT * FROM recordings ORDER BY started_at DESC LIMIT ?", (limit,)
+            "SELECT * FROM recordings WHERE deleted_at IS NULL ORDER BY started_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return [self._row_to_recording(row) for row in rows]
 
@@ -595,10 +615,20 @@ class Store(IntegrationMixin):
         until: float | None = None,
         before: tuple[float, str] | None = None,
         limit: int = 50,
+        sources: tuple[str, ...] | None = None,
+        deleted: bool = False,
     ) -> list[Recording]:
-        """Список с фильтрами и курсором (started_at, id) по убыванию."""
-        where: list[str] = []
+        """Список с фильтрами и курсором (started_at, id) по убыванию.
+
+        ``deleted=True`` — только корзина. ``sources`` — разрешённые источники.
+        """
+        where: list[str] = ["deleted_at IS NOT NULL" if deleted else "deleted_at IS NULL"]
         values: list = []
+        if sources is not None:
+            if not sources:
+                return []
+            where.append(f"source IN ({','.join('?' for _ in sources)})")
+            values.extend(sources)
         for column, value in (("status", status), ("source", source), ("external_id", external_id)):
             if value is not None:
                 where.append(f"{column} = ?")
@@ -623,7 +653,7 @@ class Store(IntegrationMixin):
     def recordings_in_status(self, statuses: tuple[str, ...]) -> list[Recording]:
         marks = ",".join("?" for _ in statuses)
         rows = self._conn.execute(
-            f"SELECT * FROM recordings WHERE status IN ({marks}) ORDER BY started_at", statuses
+            f"SELECT * FROM recordings WHERE status IN ({marks}) AND deleted_at IS NULL ORDER BY started_at", statuses
         ).fetchall()
         return [self._row_to_recording(row) for row in rows]
 
@@ -643,7 +673,43 @@ class Store(IntegrationMixin):
             metadata=json.loads(row["metadata"] or "{}") if "metadata" in row.keys() else {},
             speakers=json.loads(row["speakers"] or "{}") if "speakers" in row.keys() else {},
             updated_at=row["updated_at"] if "updated_at" in row.keys() else None,
+            deleted_at=row["deleted_at"] if "deleted_at" in row.keys() else None,
         )
+
+    def trash_recording(self, recording_id: str) -> bool:
+        """Переносит запись в корзину. Аудио и текст остаются до очистки."""
+        cursor = self._conn.execute(
+            "UPDATE recordings SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+            (time.time(), time.time(), recording_id),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def restore_recording(self, recording_id: str) -> bool:
+        cursor = self._conn.execute(
+            "UPDATE recordings SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL",
+            (time.time(), recording_id),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def expired_trash(self, older_than_seconds: float) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT id FROM recordings WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+            (time.time() - older_than_seconds,),
+        ).fetchall()
+        return [row["id"] for row in rows]
+
+    def backup(self, target: Path) -> int:
+        """Копирует базу через backup API SQLite. Возвращает размер файла."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        destination = sqlite3.connect(str(target))
+        try:
+            self._conn.commit()
+            self._conn.backup(destination)
+        finally:
+            destination.close()
+        return target.stat().st_size
 
     def delete_recording(self, recording_id: str) -> bool:
         self._conn.execute("DELETE FROM segments_fts WHERE recording_id = ?", (recording_id,))
@@ -765,11 +831,11 @@ class Store(IntegrationMixin):
             if not query:
                 return []
         rows = self._conn.execute(
-            "SELECT s.recording_id, s.channel, s.start, s.text, r.title, r.started_at "
+            "SELECT s.recording_id, s.channel, s.start, s.text, r.title, r.started_at, r.source "
             "FROM segments_fts f "
             "JOIN segments s ON s.id = f.segment_id "
             "JOIN recordings r ON r.id = s.recording_id "
-            "WHERE segments_fts MATCH ? "
+            "WHERE segments_fts MATCH ? AND r.deleted_at IS NULL "
             "ORDER BY rank LIMIT ?",
             (query, limit),
         ).fetchall()
@@ -839,5 +905,9 @@ for _name in (
     "get_note_info",
     "set_setting",
     "get_setting",
+    "trash_recording",
+    "restore_recording",
+    "expired_trash",
+    "backup",
 ):
     setattr(Store, _name, _locked(getattr(Store, _name)))

@@ -60,7 +60,8 @@ from . import PROTOCOL_VERSION, __version__
 from .api import ProviderPool, build_router, keepalive_seconds, load_or_create_token
 from .api_v2 import build_v2_router, install_problem_handlers, problem_response
 from .audiosocket import AudioSocketServer, env_enabled as audiosocket_enabled, env_port as audiosocket_port
-from .auth import allowed_hosts, host_allowed, is_public, require
+from .auth import _extract, allowed_hosts, host_allowed, is_public, require, resolve
+from .ratelimit import RateLimiter, retry_after
 from .calls import CallManager
 from .events import EventBus
 from .export import safe_filename, to_markdown
@@ -72,6 +73,7 @@ from .models import (
     model_to_dict,
 )
 from .notes import LLMConfig
+from .live import LiveTranscriber
 from .processing import Processor, segments_as_dicts
 from .store import Store
 from .webhooks import WebhookDispatcher
@@ -88,6 +90,8 @@ class CreateRecording(BaseModel):
     title: str = Field(default="", max_length=200)
     model_id: str = DEFAULT_MODEL_ID
     source: str = Field(default="desktop", pattern="^(desktop|mobile|api|telephony)$")
+    # Живой текст во время записи (UX-19). По умолчанию выключен.
+    live: bool = False
 
 
 class RenameRecording(BaseModel):
@@ -133,6 +137,8 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
     # Открытые писатели каналов: recording_id -> channel -> ChannelWriter.
     # Звук сразу идёт на диск, в памяти остаются только счётчики.
     app.state.writers = {}
+    # Живой текст: recording_id -> LiveTranscriber.
+    app.state.live = {}
     app.state.lock = threading.Lock()
     app.state.transcribe_lock = transcribe_lock
     # Главный токен создаётся один раз и лежит в каталоге данных.
@@ -147,6 +153,23 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
         # Защита от DNS rebinding (SEC-2): чужой Host не доходит до данных.
         if not host_allowed(request.headers.get("host"), app.state.allowed_hosts):
             return problem_response(421, "misdirected", "Имя сервера не разрешено. Добавьте его в MAS_ALLOWED_HOSTS.")
+        return await call_next(request)
+
+    app.state.ratelimiter = RateLimiter()
+
+    @app.middleware("http")
+    async def rate_limit(request: Request, call_next):
+        # Предел частоты для ключей сервисов (API-14). Главный токен и
+        # публичные пути не ограничиваются.
+        if not is_public(request.url.path):
+            principal = resolve(app, _extract(request.headers, request.query_params))
+            if principal is not None and principal.id != "master":
+                wait = app.state.ratelimiter.check(principal.id)
+                if wait > 0:
+                    return problem_response(
+                        429, "rate_limited", "Слишком много запросов. Повторите позже.",
+                        headers={"Retry-After": retry_after(wait)},
+                    )
         return await call_next(request)
 
     admin = [Depends(require("admin"))]
@@ -220,6 +243,8 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
         recording = store.create_recording(payload.title, payload.model_id, source=payload.source)
         with app.state.lock:
             app.state.writers[recording.id] = {}
+            if payload.live:
+                app.state.live[recording.id] = LiveTranscriber(app.state.pool, payload.model_id, SAMPLE_RATE)
         bus.recording("recording.created", recording)
         return {"id": recording.id, "started_at": recording.started_at, "model_id": recording.model_id}
 
@@ -248,7 +273,17 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
                 writer = store.open_audio_writer(recording_id, channel, SAMPLE_RATE)
                 writers[channel] = writer
             writer.write(samples)
+            live = app.state.live.get(recording_id)
+        if live is not None:
+            live.feed(channel, samples)
         return {"accepted": int(samples.size)}
+
+    @app.get("/recordings/{recording_id}/live", dependencies=admin)
+    def live_text(recording_id: str) -> dict:
+        live = app.state.live.get(recording_id)
+        if live is None:
+            return {"active": False, "lagging": False, "error": None, "segments": []}
+        return live.snapshot()
 
     @app.post("/recordings/{recording_id}/stop", dependencies=admin)
     def stop_recording(recording_id: str) -> dict:
@@ -258,6 +293,10 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
 
         with app.state.lock:
             writers = app.state.writers.pop(recording_id, None)
+            live = app.state.live.pop(recording_id, None)
+        if live is not None:
+            # Модель освобождается в потоке живого текста; ждать его не нужно.
+            threading.Thread(target=live.close, name="mas-live-close", daemon=True).start()
         if writers is None:
             raise HTTPException(status_code=409, detail="Запись уже завершена")
 
@@ -308,7 +347,7 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
     @app.get("/recordings/{recording_id}", dependencies=admin)
     def recording_detail(recording_id: str) -> dict:
         recording = store.get_recording(recording_id)
-        if recording is None:
+        if recording is None or recording.deleted_at is not None:
             raise HTTPException(status_code=404, detail="Запись не найдена")
         job = store.active_job_for(recording_id)
         return {
@@ -327,8 +366,14 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
             raise HTTPException(status_code=404, detail="Запись не найдена")
         return {"id": recording_id, "title": payload.title.strip()}
 
+    @app.get("/note-templates", dependencies=admin)
+    def note_templates() -> dict:
+        from .notes import list_templates
+
+        return {"items": list_templates()}
+
     @app.post("/recordings/{recording_id}/note", dependencies=admin)
-    def create_note(recording_id: str) -> dict:
+    def create_note(recording_id: str, template: str | None = Query(default=None, pattern="^(meeting|call|interview)$")) -> dict:
         recording = store.get_recording(recording_id)
         if recording is None:
             raise HTTPException(status_code=404, detail="Запись не найдена")
@@ -340,11 +385,11 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
                 status_code=503,
                 detail="Нет ключа LLM. Задайте адрес и ключ в настройках MAS.",
             )
-        markdown, error = processor.make_note(recording_id)
+        markdown, error = processor.make_note(recording_id, template=template)
         if error or markdown is None:
             raise HTTPException(status_code=502, detail=error or "LLM не вернула заметки")
         processor.export(recording_id)
-        return {"id": recording_id, "note": markdown, "model": config.model}
+        return {"id": recording_id, "note": markdown, "model": config.model, "template": processor.note_template(recording, template)}
 
     @app.post("/recordings/{recording_id}/retranscribe", dependencies=admin)
     def retranscribe(recording_id: str, payload: RetranscribeRequest | None = None) -> dict:
@@ -377,7 +422,8 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
         )
 
     @app.delete("/recordings/{recording_id}", dependencies=admin)
-    def delete_recording(recording_id: str) -> dict:
+    def delete_recording(recording_id: str, permanent: bool = False) -> dict:
+        """По умолчанию — в корзину на 30 дней (UX-17). permanent=true — сразу."""
         recording = store.get_recording(recording_id)
         if recording is None:
             raise HTTPException(status_code=404, detail="Запись не найдена")
@@ -385,9 +431,36 @@ def create_app(data_dir: Path | None = None, *, start_workers: bool = True) -> F
             writers = app.state.writers.pop(recording_id, None)
         for writer in (writers or {}).values():
             writer.discard()
-        store.delete_recording(recording_id)
-        bus.emit("recording.deleted", {"recording": {"id": recording_id, "external_id": recording.external_id}}, recording_id)
-        return {"deleted": recording_id}
+        if permanent or writers:
+            # Незаконченная запись не попадает в корзину: в ней нет звука целиком.
+            store.delete_recording(recording_id)
+            permanent = True
+        else:
+            store.trash_recording(recording_id)
+        store.audit("master", "recording.delete", recording_id, {"permanent": permanent, "title": recording.title})
+        bus.emit(
+            "recording.deleted",
+            {"recording": {"id": recording_id, "external_id": recording.external_id}, "permanent": permanent},
+            recording_id,
+        )
+        return {"deleted": recording_id, "permanent": permanent, "trash_days": processor.trash_days}
+
+    @app.post("/recordings/{recording_id}/restore", dependencies=admin)
+    def restore_recording(recording_id: str) -> dict:
+        if not store.restore_recording(recording_id):
+            raise HTTPException(status_code=404, detail="Записи нет в корзине")
+        recording = store.get_recording(recording_id)
+        store.audit("master", "recording.restore", recording_id)
+        bus.recording("recording.restored", recording)
+        return _recording_payload(recording)
+
+    @app.get("/trash", dependencies=admin)
+    def trash(limit: int = Query(default=100, ge=1, le=500)) -> dict:
+        items = store.query_recordings(deleted=True, limit=limit)
+        return {
+            "trash_days": processor.trash_days,
+            "recordings": [{**_recording_payload(item), "deleted_at": item.deleted_at} for item in items],
+        }
 
     @app.get("/search", dependencies=admin)
     def search(q: str = Query(min_length=1, max_length=500), limit: int = Query(default=50, ge=1, le=200)) -> dict:

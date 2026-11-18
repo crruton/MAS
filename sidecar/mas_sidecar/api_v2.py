@@ -21,9 +21,10 @@ from .api import _stream_dict, read_limited, to_srt, to_vtt
 from .auth import Principal, SCOPES, require, require_any, websocket_principal
 from .events import EVENT_TYPES, envelope, parse_event_id
 from .export import to_markdown
+from .calls import consent_notice
 from .media import MediaError, check_url, ffmpeg_path
 from .models import DEFAULT_MODEL_ID, availability, get_model, list_models, model_to_dict
-from .notes import LLMConfig
+from .notes import TEMPLATES, LLMConfig, list_templates
 from .streaming import STREAM_RATE, StreamSession, pcm16_to_float, resample
 from .types import AsrSegment
 
@@ -42,6 +43,7 @@ TITLES = {
     415: "Unsupported Media Type",
     421: "Misdirected Request",
     422: "Unprocessable Content",
+    429: "Too Many Requests",
     500: "Internal Server Error",
     502: "Bad Gateway",
     503: "Service Unavailable",
@@ -56,6 +58,7 @@ CODES = {
     415: "unsupported_media",
     421: "misdirected",
     422: "validation_error",
+    429: "rate_limited",
     500: "internal",
     502: "upstream_error",
     503: "unavailable",
@@ -146,6 +149,14 @@ def _json_field(value: str | None, name: str) -> dict:
     return parsed
 
 
+def _with_template(metadata: dict, template) -> dict:
+    if not template:
+        return metadata
+    if template not in TEMPLATES:
+        raise Problem(400, f"note_template: одно из {', '.join(TEMPLATES)}")
+    return {**metadata, "note_template": str(template)}
+
+
 def _check_dict(value: dict | None, name: str) -> dict:
     value = value or {}
     if len(json.dumps(value, ensure_ascii=False).encode("utf-8")) > MAX_METADATA_BYTES:
@@ -206,11 +217,32 @@ def job_view(job: dict | None) -> dict | None:
     }
 
 
-def _get_recording(request: Request, recording_id: str):
+def _principal(request: Request) -> Principal | None:
+    return getattr(request.state, "principal", None)
+
+
+def _get_recording(request: Request, recording_id: str, *, allow_deleted: bool = False):
+    """Запись, которую видит ключ. Чужой источник и корзина — 404 (API-16)."""
     recording = _store(request).get_recording(recording_id)
-    if recording is None:
+    principal = _principal(request)
+    if (
+        recording is None
+        or (recording.deleted_at is not None and not allow_deleted)
+        or (principal is not None and not principal.can_see(recording.source))
+    ):
         raise Problem(404, "Запись не найдена")
     return recording
+
+
+def _check_source(request: Request, source: str) -> None:
+    principal = _principal(request)
+    if principal is not None and not principal.can_see(source):
+        raise Problem(403, f"Ключу не разрешён источник {source}")
+
+
+def _audit(request: Request, action: str, target: str | None = None, detail: dict | None = None) -> None:
+    principal = _principal(request)
+    _store(request).audit(principal.id if principal else "unknown", action, target, detail)
 
 
 def _idempotent_replay(request: Request, principal: Principal) -> JSONResponse | None:
@@ -246,6 +278,7 @@ class RecordingFromUrl(BaseModel):
     channel: str = Field(default="system", pattern="^(mic|system)$")
     split_stereo: bool = False
     notes: bool = True
+    note_template: str | None = None
 
     @field_validator("source")
     @classmethod
@@ -260,6 +293,17 @@ class RecordingPatch(BaseModel):
     external_id: str | None = Field(default=None, max_length=200)
     metadata: dict | None = None
     speakers: dict | None = None
+
+
+class NoteBody(BaseModel):
+    template: str | None = None
+
+    @field_validator("template")
+    @classmethod
+    def _template(cls, value: str | None) -> str | None:
+        if value is not None and value not in TEMPLATES:
+            raise ValueError(f"template: одно из {', '.join(TEMPLATES)}")
+        return value
 
 
 class RetranscribeBody(BaseModel):
@@ -301,6 +345,20 @@ class WebhookPatch(BaseModel):
 class KeyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     scopes: list[str] = Field(min_length=1)
+    # Срок действия в днях (SEC-12). Пусто — бессрочный.
+    expires_in_days: float | None = Field(default=None, gt=0, le=3650)
+    # Источники записей, которые видит ключ (API-16). Пусто — все.
+    sources: list[str] | None = None
+
+    @field_validator("sources")
+    @classmethod
+    def _sources(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        unknown = [item for item in value if item not in SOURCES]
+        if unknown:
+            raise ValueError(f"неизвестные источники: {', '.join(unknown)}")
+        return value
 
     @field_validator("scopes")
     @classmethod
@@ -379,7 +437,8 @@ def build_v2_router() -> APIRouter:
         until: float | None = None,
         limit: int = Query(default=50, ge=1, le=200),
         cursor: str | None = None,
-        _p: Principal = read,
+        deleted: bool = False,
+        principal: Principal = read,
     ) -> dict:
         if status and status not in STATUSES:
             raise Problem(400, f"status: одно из {', '.join(STATUSES)}")
@@ -389,11 +448,24 @@ def build_v2_router() -> APIRouter:
         items = store.query_recordings(
             status=status, source=source, external_id=external_id, since=since, until=until,
             before=_decode_cursor(cursor), limit=limit + 1,
+            sources=tuple(sorted(principal.sources)) if principal.sources is not None else None,
+            deleted=deleted,
         )
         more = len(items) > limit
         items = items[:limit]
         next_cursor = _encode_cursor(items[-1].started_at, items[-1].id) if more and items else None
         return {"items": [recording_view(store, item) for item in items], "next_cursor": next_cursor}
+
+    @router.post("/recordings/{recording_id}/restore")
+    def restore_recording(request: Request, recording_id: str, _p: Principal = write) -> dict:
+        recording = _get_recording(request, recording_id, allow_deleted=True)
+        if recording.deleted_at is None:
+            raise Problem(409, "Запись не в корзине")
+        _store(request).restore_recording(recording_id)
+        _audit(request, "recording.restore", recording_id)
+        restored = _store(request).get_recording(recording_id)
+        request.app.state.bus.recording("recording.restored", restored)
+        return recording_view(_store(request), restored)
 
     @router.post("/recordings", status_code=202)
     async def create_recording(request: Request, principal: Principal = write):
@@ -408,14 +480,20 @@ def build_v2_router() -> APIRouter:
                 body = RecordingFromUrl.model_validate(await request.json())
             except ValueError as error:
                 raise Problem(422, str(error)) from error
+            _check_source(request, body.source)
             try:
                 check_url(body.audio_url)
             except MediaError as error:
                 raise Problem(400, str(error)) from error
             model_id = _model(body.model)
+            metadata = _check_dict(body.metadata, "metadata")
+            if body.note_template:
+                if body.note_template not in TEMPLATES:
+                    raise Problem(400, f"note_template: одно из {', '.join(TEMPLATES)}")
+                metadata = {**metadata, "note_template": body.note_template}
             recording = store.create_recording(
                 body.title, model_id, source=body.source, external_id=body.external_id,
-                metadata=_check_dict(body.metadata, "metadata"), speakers=_check_dict(body.speakers, "speakers"),
+                metadata=metadata, speakers=_check_dict(body.speakers, "speakers"),
                 status="queued",
             )
             request.app.state.bus.recording("recording.created", recording)
@@ -433,6 +511,7 @@ def build_v2_router() -> APIRouter:
             source = form.get("source") or "api"
             if source not in SOURCES:
                 raise Problem(400, f"source: одно из {', '.join(SOURCES)}")
+            _check_source(request, source)
             channel = form.get("channel") or "system"
             if channel not in ("mic", "system"):
                 raise Problem(400, "channel: mic или system")
@@ -446,7 +525,7 @@ def build_v2_router() -> APIRouter:
                 payloads[name] = await read_limited(upload)
             recording = store.create_recording(
                 str(form.get("title") or "")[:200], model_id, source=source, external_id=external_id,
-                metadata=_json_field(form.get("metadata"), "metadata"),
+                metadata=_with_template(_json_field(form.get("metadata"), "metadata"), form.get("note_template")),
                 speakers=_json_field(form.get("speakers"), "speakers"),
                 status="queued",
             )
@@ -488,12 +567,21 @@ def build_v2_router() -> APIRouter:
         return recording_view(_store(request), _store(request).get_recording(recording_id))
 
     @router.delete("/recordings/{recording_id}", status_code=204)
-    def delete_recording(request: Request, recording_id: str, _p: Principal = write) -> Response:
-        recording = _get_recording(request, recording_id)
+    def delete_recording(request: Request, recording_id: str, permanent: bool = False, _p: Principal = write) -> Response:
+        """В корзину на MAS_TRASH_DAYS дней; ?permanent=true — сразу (UX-17)."""
+        recording = _get_recording(request, recording_id, allow_deleted=permanent)
         if recording.status == "recording":
             raise Problem(409, "Запись ещё идёт. Остановите её или завершите звонок.")
-        _store(request).delete_recording(recording_id)
-        request.app.state.bus.emit("recording.deleted", {"recording": {"id": recording_id, "external_id": recording.external_id}}, recording_id)
+        if permanent:
+            _store(request).delete_recording(recording_id)
+        else:
+            _store(request).trash_recording(recording_id)
+        _audit(request, "recording.delete", recording_id, {"permanent": permanent})
+        request.app.state.bus.emit(
+            "recording.deleted",
+            {"recording": {"id": recording_id, "external_id": recording.external_id}, "permanent": permanent},
+            recording_id,
+        )
         return Response(status_code=204)
 
     @router.get("/recordings/{recording_id}/transcript")
@@ -528,14 +616,18 @@ def build_v2_router() -> APIRouter:
             raise Problem(404, "Заметок нет")
         return info
 
+    @router.get("/note-templates")
+    def note_templates(_principal: Principal = Depends(require_any)) -> dict:
+        return {"default": "meeting", "default_telephony": "call", "items": list_templates()}
+
     @router.post("/recordings/{recording_id}/note", status_code=202)
-    def make_note(request: Request, recording_id: str, _p: Principal = write) -> dict:
+    def make_note(request: Request, recording_id: str, body: NoteBody | None = None, _p: Principal = write) -> dict:
         _get_recording(request, recording_id)
         if not _store(request).get_segments(recording_id):
             raise Problem(409, "Нет расшифровки: сначала дождитесь статуса done")
         if not LLMConfig.from_env().configured:
             raise Problem(503, "LLM не настроена: задайте адрес и ключ в настройках MAS")
-        job = _processor(request).enqueue("note", recording_id)
+        job = _processor(request).enqueue("note", recording_id, {"template": body.template if body else None})
         return {"job": job_view(job)}
 
     @router.post("/recordings/{recording_id}/retranscribe", status_code=202)
@@ -579,7 +671,9 @@ def build_v2_router() -> APIRouter:
 
     @router.get("/search")
     def search(request: Request, q: str = Query(min_length=1, max_length=500), limit: int = Query(default=50, ge=1, le=200), _p: Principal = read) -> dict:
-        return {"query": q, "items": _store(request).search(q, limit)}
+        principal = _principal(request)
+        items = [item for item in _store(request).search(q, limit) if principal is None or principal.can_see(item.get("source"))]
+        return {"query": q, "items": items}
 
     # --- События ---
 
@@ -596,9 +690,18 @@ def build_v2_router() -> APIRouter:
         bus = request.app.state.bus
         wanted = tuple(item.strip() for item in (types or "").split(",") if item.strip()) or None
         start = parse_event_id(after or request.headers.get("last-event-id"))
+        principal = _principal(request)
+
+        def visible(row: dict) -> bool:
+            # Ключ с ограничением источников видит только события своих записей.
+            if principal is None or principal.sources is None:
+                return True
+            recording = (row.get("data") or {}).get("recording") or {}
+            return "source" in recording and principal.can_see(recording.get("source"))
         if not stream:
             rows = store.events_after(start, limit, wanted)
             last = rows[-1]["seq"] if rows else start
+            rows = [row for row in rows if visible(row)]
             from .events import event_id
 
             return {"items": [envelope(row) for row in rows], "last_id": event_id(last) if last else None}
@@ -615,6 +718,8 @@ def build_v2_router() -> APIRouter:
                     idle = 0.0
                     for row in rows:
                         cursor = row["seq"]
+                        if not visible(row):
+                            continue
                         payload = envelope(row)
                         yield f"id: {payload['id']}\nevent: {payload['type']}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
                     continue
@@ -640,7 +745,9 @@ def build_v2_router() -> APIRouter:
 
     @router.post("/webhooks", status_code=201)
     def create_webhook(request: Request, body: WebhookCreate, _p: Principal = hooks) -> dict:
-        return _store(request).create_webhook(body.url, body.events, body.description)
+        hook = _store(request).create_webhook(body.url, body.events, body.description)
+        _audit(request, "webhook.create", hook["id"], {"url": body.url, "events": body.events})
+        return hook
 
     def _hook(request: Request, webhook_id: str) -> dict:
         hook = _store(request).get_webhook(webhook_id)
@@ -655,17 +762,21 @@ def build_v2_router() -> APIRouter:
     @router.patch("/webhooks/{webhook_id}")
     def patch_webhook(request: Request, webhook_id: str, body: WebhookPatch, _p: Principal = hooks) -> dict:
         _hook(request, webhook_id)
-        return _store(request).update_webhook(webhook_id, **body.model_dump(exclude_unset=True))
+        fields = body.model_dump(exclude_unset=True)
+        _audit(request, "webhook.update", webhook_id, fields)
+        return _store(request).update_webhook(webhook_id, **fields)
 
     @router.delete("/webhooks/{webhook_id}", status_code=204)
     def delete_webhook(request: Request, webhook_id: str, _p: Principal = hooks) -> Response:
         _hook(request, webhook_id)
         _store(request).delete_webhook(webhook_id)
+        _audit(request, "webhook.delete", webhook_id)
         return Response(status_code=204)
 
     @router.post("/webhooks/{webhook_id}/rotate-secret")
     def rotate(request: Request, webhook_id: str, _p: Principal = hooks) -> dict:
         _hook(request, webhook_id)
+        _audit(request, "webhook.rotate_secret", webhook_id)
         return _store(request).rotate_webhook_secret(webhook_id)
 
     @router.post("/webhooks/{webhook_id}/test", status_code=202)
@@ -697,13 +808,43 @@ def build_v2_router() -> APIRouter:
 
     @router.post("/keys", status_code=201)
     def create_key(request: Request, body: KeyCreate, _p: Principal = admin) -> dict:
-        return _store(request).create_api_key(body.name, body.scopes)
+        expires_at = time.time() + body.expires_in_days * 86400 if body.expires_in_days else None
+        created = _store(request).create_api_key(body.name, body.scopes, expires_at=expires_at, sources=body.sources)
+        _audit(request, "key.create", created["id"], {"name": body.name, "scopes": body.scopes, "sources": body.sources, "expires_at": expires_at})
+        return created
 
     @router.delete("/keys/{key_id}", status_code=204)
     def revoke_key(request: Request, key_id: str, _p: Principal = admin) -> Response:
         if not _store(request).revoke_api_key(key_id):
             raise Problem(404, "Ключ не найден")
+        _audit(request, "key.revoke", key_id)
         return Response(status_code=204)
+
+    # --- Аудит и резервная копия (SEC-12, OPS-5) ---
+
+    @router.get("/audit")
+    def audit(request: Request, limit: int = Query(default=100, ge=1, le=500), before: int | None = None, _p: Principal = admin) -> dict:
+        return {"items": _store(request).list_audit(limit, before)}
+
+    @router.post("/admin/backup", status_code=201)
+    def backup(request: Request, _p: Principal = admin) -> dict:
+        import os
+        from datetime import datetime
+
+        store = _store(request)
+        folder = store.db_path.parent / "backups"
+        target = folder / f"mas-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
+        size = store.backup(target)
+        try:
+            keep = max(1, int(os.environ.get("MAS_BACKUP_KEEP", "7")))
+        except ValueError:
+            keep = 7
+        # Старые копии удаляются: на диске остаются последние MAS_BACKUP_KEEP.
+        copies = sorted(folder.glob("mas-*.db"))
+        for old in copies[:-keep]:
+            old.unlink(missing_ok=True)
+        _audit(request, "backup.create", target.name, {"size": size})
+        return {"path": str(target), "size": size, "kept": min(len(copies), keep)}
 
     # --- Звонки ---
 
@@ -725,6 +866,7 @@ def build_v2_router() -> APIRouter:
         replay = _idempotent_replay(request, principal)
         if replay is not None:
             return replay
+        _check_source(request, "telephony")
         model_id = _model(body.model)
         recording, legs = _calls(request).register(
             title=body.title, external_id=body.external_id, direction=body.direction,
@@ -737,6 +879,7 @@ def build_v2_router() -> APIRouter:
             "call": {"id": recording.id, "status": recording.status, "external_id": recording.external_id},
             "recording": recording_view(_store(request), recording),
             "stream": {leg: f"{ws_base}{V2}/calls/{recording.id}/stream?leg={leg}" for leg in legs},
+            "consent_notice": consent_notice(),
         }
         audiosocket = getattr(request.app.state, "audiosocket", None)
         if audiosocket is not None and audiosocket.port:

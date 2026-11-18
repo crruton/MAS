@@ -82,6 +82,92 @@
         }
       }
     },
+    "/api/v2/admin/backup": {
+      "post": {
+        "tags": [
+          "v2"
+        ],
+        "summary": "Backup",
+        "operationId": "backup_api_v2_admin_backup_post",
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Backup Api V2 Admin Backup Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/audit": {
+      "get": {
+        "tags": [
+          "v2"
+        ],
+        "summary": "Audit",
+        "operationId": "audit_api_v2_audit_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Audit Api V2 Audit Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/calls": {
       "post": {
         "tags": [
@@ -586,6 +672,29 @@
         }
       }
     },
+    "/api/v2/note-templates": {
+      "get": {
+        "tags": [
+          "v2"
+        ],
+        "summary": "Note Templates",
+        "operationId": "note_templates_api_v2_note_templates_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Note Templates Api V2 Note Templates Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/recordings": {
       "get": {
         "tags": [
@@ -701,6 +810,16 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "name": "deleted",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Deleted"
             }
           }
         ],
@@ -857,6 +976,7 @@
           "v2"
         ],
         "summary": "Delete Recording",
+        "description": "В корзину на MAS_TRASH_DAYS дней; ?permanent=true — сразу (UX-17).",
         "operationId": "delete_recording_api_v2_recordings__recording_id__delete",
         "parameters": [
           {
@@ -866,6 +986,16 @@
             "schema": {
               "type": "string",
               "title": "Recording Id"
+            }
+          },
+          {
+            "name": "permanent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Permanent"
             }
           }
         ],
@@ -995,6 +1125,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/NoteBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "description": "Successful Response",
@@ -1004,6 +1151,50 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Make Note Api V2 Recordings  Recording Id  Note Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/recordings/{recording_id}/restore": {
+      "post": {
+        "tags": [
+          "v2"
+        ],
+        "summary": "Restore Recording",
+        "operationId": "restore_recording_api_v2_recordings__recording_id__restore_post",
+        "parameters": [
+          {
+            "name": "recording_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Recording Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Restore Recording Api V2 Recordings  Recording Id  Restore Post"
                 }
               }
             }
@@ -1804,6 +1995,11 @@
             "pattern": "^(desktop|mobile|api|telephony)$",
             "title": "Source",
             "default": "desktop"
+          },
+          "live": {
+            "type": "boolean",
+            "title": "Live",
+            "default": false
           }
         },
         "type": "object",
@@ -1837,6 +2033,33 @@
             "type": "array",
             "minItems": 1,
             "title": "Scopes"
+          },
+          "expires_in_days": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 3650.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In Days"
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sources"
           }
         },
         "type": "object",
@@ -1845,6 +2068,23 @@
           "scopes"
         ],
         "title": "KeyCreate"
+      },
+      "NoteBody": {
+        "properties": {
+          "template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template"
+          }
+        },
+        "type": "object",
+        "title": "NoteBody"
       },
       "RecordingPatch": {
         "properties": {

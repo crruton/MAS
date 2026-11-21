@@ -1,0 +1,21 @@
+# MAS sidecar — зависимости для контейнера.
+#
+# Отличия от requirements.txt:
+#   - нет faster-whisper: тянет ctranslate2 (~200 МБ) и требует много памяти.
+#   - нет onnx-asr: тянет onnxruntime и веса GigaAM (~215 МБ на модель).
+#     Импорт в providers.py ленивый, поэтому сервер работает без них.
+#   - нет truststore: в контейнере системного хранилища сертификатов нет,
+#     notes.py откатывается на certifi из httpx.
+#
+# ffmpeg ставится в Dockerfile отдельно: он нужен media.py для MP3, OGG,
+# WebM, M4A и FLAC.
+#
+# Что это значит: в контейнере доступны облачные провайдеры, хранение,
+# API v1 и v2, события и вебхуки. Локальная расшифровка (GigaAM,
+# faster-whisper) работает только на хосте. См. ADR 0013.
+
+fastapi==0.115.6
+uvicorn==0.34.0
+httpx==0.28.1
+numpy==2.2.1
+python-multipart==0.0.20

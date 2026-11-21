@@ -983,8 +983,9 @@ function renderDetail(detail) {
 
 async function openRecording(id) {
   const detail = await window.mas.getRecording(id);
-  if (detail.error) {
-    toast(`Не удалось открыть встречу: ${detail.error}`, 'err');
+  // Поле error у встречи — причина сбоя обработки, а не отказ запроса.
+  if (!detail || !detail.id) {
+    toast(`Не удалось открыть встречу: ${detail?.error || 'нет ответа'}`, 'err');
     return;
   }
   setActionStatus('');
@@ -1017,7 +1018,7 @@ async function watchProcessing(id) {
     for (let tick = 0; tick < 7200; tick += 1) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
       const detail = await window.mas.getRecording(id);
-      if (detail.error) return;
+      if (!detail || !detail.id) return;
       if (selectedId === id) renderDetail(detail);
       if (!ACTIVE.has(detail.status)) {
         if (detail.status === 'done') {
@@ -1536,9 +1537,19 @@ window.mas.onAutoTest(async (options = {}) => {
 // --- Старт ---
 
 (async () => {
-  const status = await window.mas.sidecarStatus();
+  // Без обработчиков IPC (тест интерфейса, сбой main) окно обязано остаться живым.
+  let status = { ready: false, error: 'sidecar:status недоступен' };
+  try {
+    status = await window.mas.sidecarStatus();
+  } catch (error) {
+    log(`Статус sidecar недоступен: ${error.message}`);
+  }
   renderSidecar(status);
-  await listMics();
+  try {
+    await listMics();
+  } catch (error) {
+    log(`Список микрофонов недоступен: ${error.message}`);
+  }
   if (status.ready) {
     await loadModels();
     await loadRecordings();

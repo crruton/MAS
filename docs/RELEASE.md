@@ -1,6 +1,6 @@
 # Сборка и выпуск MAS
 
-Актуально на 2026-11-09. Версия 0.2.0.
+Актуально на 2026-11-21. Версия 0.3.0.
 
 ## Что входит в установщик
 
@@ -19,6 +19,32 @@ Python, Node.js и Visual C++ Runtime на машине пользователя
 - Python 3.12 с зависимостями из `sidecar/requirements-dev.txt`.
 - Node.js 20 или новее.
 - Свободное место: около 2 ГБ на сборку.
+
+## Известный блокер: кэш winCodeSign
+
+Первая сборка на чистой машине может упасть с ошибкой:
+
+```
+ERROR: Cannot create symbolic link : ... winCodeSign\<номер>\darwin\10.12\lib\libcrypto.dylib
+app-builder.exe process failed ERR_ELECTRON_BUILDER_CANNOT_EXECUTE
+```
+
+Причина: electron-builder скачивает архив `winCodeSign-2.6.0.7z`, внутри
+которого лежат символьные ссылки macOS. Windows создаёт их только с правами
+администратора или в режиме разработчика. Сборка не доходит до правки ресурсов
+exe, поэтому иконка в `MAS.exe` остаётся от Electron.
+
+Обход без прав администратора: распаковать архив без символьных ссылок в
+каталог, который ожидает electron-builder.
+
+```powershell
+$cache = "$env:LOCALAPPDATA\electron-builder\Cache\winCodeSign"
+$archive = Get-ChildItem $cache -Filter *.7z | Select-Object -First 1
+node_modules\7zip-bin\win\x64\7za.exe x $archive.FullName -o"$cache\winCodeSign-2.6.0" -y -snl-
+```
+
+Флаг `-snl-` отключает создание символьных ссылок. После этого
+`npm.cmd run build:app` проходит до конца. Проверено 2026-11-21.
 
 ## Сборка
 
@@ -43,8 +69,8 @@ npm.cmd run build:app       # release/MAS-<версия>-setup.exe
 
 | Артефакт | Назначение |
 |---|---|
-| `release/MAS-0.2.0-setup.exe` | установщик NSIS |
-| `release/MAS-0.2.0-setup.exe.blockmap` | карта блоков для будущих обновлений |
+| `release/MAS-0.3.0-setup.exe` | установщик NSIS |
+| `release/MAS-0.3.0-setup.exe.blockmap` | карта блоков для будущих обновлений |
 | `release/win-unpacked/MAS.exe` | распакованная сборка для проверки |
 | `sidecar/dist/mas-sidecar/` | sidecar отдельно, для отладки |
 

@@ -3,11 +3,15 @@ node_modules/
 dist/
 out/
 release/
+release-check/
 build/
 
 # Иконки сборки: каталог называется build, но нужен в git
 !electron/build/
 !electron/build/icon.png
+
+# Временные файлы сессий агента
+.tmp-*
 
 # Логи
 *.log

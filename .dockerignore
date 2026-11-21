@@ -1,0 +1,69 @@
+# Контекст сборки MAS.
+#
+# В образ попадает только sidecar: sidecar/mas_sidecar и файл требований.
+# Всё остальное исключается, иначе контекст весит больше гигабайта и сборка
+# идёт минутами.
+
+# Зависимости и сборка оболочки
+node_modules/
+release/
+dist/
+out/
+build/
+electron/
+renderer/
+
+# Данные, модели, аудио
+data/
+recordings/
+transcripts/
+models/
+*.db
+*.db-wal
+*.db-shm
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.flac
+*.onnx
+*.bin
+*.gguf
+
+# Секреты и настройки
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+secrets/
+settings.json
+sessions.json
+*.token
+
+# Документация, тесты, клиенты: в образе не нужны
+docs/
+openspec/
+clients/
+deploy/
+scripts/
+sidecar/tests/
+sidecar/dist/
+sidecar/build/
+sidecar/*.spec
+sidecar/requirements-dev.txt
+sidecar/requirements.txt
+
+# Служебное
+.git/
+.gitattributes
+.github/
+.tmp-impeccable/
+.mai-code/
+.pytest_cache/
+**/__pycache__/
+**/*.py[cod]
+*.log
+*.txt
+!sidecar/requirements-container.txt

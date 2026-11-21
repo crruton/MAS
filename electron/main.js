@@ -302,6 +302,9 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'MAS',
+    // Иконка окна и панели задач. Без неё Electron показывает свою иконку.
+    // В собранном exe иконка вшита в ресурсы, но в dev-режиме нужен файл.
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     backgroundColor: '#0f1117',
     show: false,
     webPreferences: {

@@ -1,0 +1,73 @@
+# MAS: sidecar в контейнере, оболочка на хосте.
+#
+# Запуск:  docker compose up -d --build
+# Проверка: curl http://127.0.0.1:8765/health
+# Токен:   docker compose exec sidecar cat /data/api-token
+# Остановка: docker compose down
+#
+# Порт на хосте задаётся MAS_PUBLISH_PORT. По умолчанию 8765. Если настольное
+# приложение MAS уже слушает 8765, задайте другой порт:
+#   set MAS_PUBLISH_PORT=8766 && docker compose up -d
+# Внутри контейнера порт всегда 8765.
+#
+# Почему только sidecar: Electron-оболочке нужен микрофон и системный звук.
+# В контейнере Windows этих устройств нет. Запись идёт на хосте, расшифровка
+# и хранение — в контейнере. См. ADR 0013.
+#
+# Локальные модели (GigaAM, faster-whisper) в образ не входят: они тянут
+# сотни мегабайт. В контейнере работают облачные провайдеры и API v2.
+
+services:
+  sidecar:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mas-sidecar:0.3.0
+    container_name: mas-sidecar
+    restart: unless-stopped
+    ports:
+      # Только loopback: наружу сервис не смотрит.
+      # Порт на хосте настраивается: настольное приложение MAS тоже слушает 8765.
+      - "127.0.0.1:${MAS_PUBLISH_PORT:-8765}:8765"
+      # AudioSocket для телефонии. Раскомментируйте вместе с MAS_AUDIOSOCKET.
+      # - "127.0.0.1:9092:9092"
+    environment:
+      MAS_DATA_DIR: /data
+      MAS_HOST: 0.0.0.0
+      MAS_PORT: "8765"
+      # Имя в Host, с которым к контейнеру обращаются снаружи.
+      # Без этого списка запрос с чужим Host получает 421 (ADR 0016).
+      MAS_ALLOWED_HOSTS: ${MAS_ALLOWED_HOSTS:-}
+      # Предел файла загрузки, МБ.
+      MAS_MAX_UPLOAD_MB: ${MAS_MAX_UPLOAD_MB:-512}
+      # Скачивание записей звонков по ссылке: список разрешённых хостов.
+      MAS_FETCH_ALLOW: ${MAS_FETCH_ALLOW:-}
+      # AudioSocket выключен: в контейнере нет телефонии по умолчанию.
+      MAS_AUDIOSOCKET: ${MAS_AUDIOSOCKET:-off}
+      # Ключи облачных провайдеров передаются из окружения хоста, если заданы.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+      MAS_ASR_BASE_URL: ${MAS_ASR_BASE_URL:-}
+      MAS_ASR_API_KEY: ${MAS_ASR_API_KEY:-}
+      # Ключ LLM для заметок.
+      MAS_LLM_API_KEY: ${MAS_LLM_API_KEY:-}
+      MAS_LLM_BASE_URL: ${MAS_LLM_BASE_URL:-}
+      MAS_LLM_MODEL: ${MAS_LLM_MODEL:-}
+    volumes:
+      - mas-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=25).status == 200 else 1)"
+      # Таймауты увеличены: на слабой машине импорт numpy занимает десятки секунд.
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  mas-data:
+    name: mas-data

@@ -74,9 +74,36 @@
 - Схема базы 4: `source`, `external_id`, `metadata`, `speakers`,
   `updated_at` у записи; таблицы `jobs`, `events`, `webhooks`,
   `webhook_deliveries`, `api_keys`, `idempotency`, `call_legs`.
+- Контейнер `mas-sidecar:0.3.0`: `Dockerfile`, `docker-compose.yml`,
+  `.dockerignore`, `sidecar/entrypoint.py`, `sidecar/requirements-container.txt`.
+  Образ без локальных моделей, с `ffmpeg`, сервер не работает от `root`,
+  данные в томе `mas-data`, порт на хосте задаётся `MAS_PUBLISH_PORT`
+  (ADR 0025). Страница `docs/docker.md`.
+
+### Fixed
+
+- Встреча со сбоем обработки открывается в окне. Поле `error` у встречи —
+  причина сбоя, а не отказ запроса. Раньше карточка не открывалась и
+  показывался тост «Не удалось открыть встречу».
+- Окно остаётся рабочим, если обработчики IPC недоступны: стартовый блок
+  ловит исключение и пишет причину в журнал.
+- Тесты интерфейса `scripts/test-ui-stage5.mjs` и
+  `scripts/test-ui-recordings.mjs` приведены к текущей разметке и мосту.
 
 ### Changed
 
+- Удалён `electron-builder.yml.draft`: единственный источник конфигурации
+  сборки — секция `build` в `package.json`. Черновик расходился по `appId`
+  (`com.crruton.mas` против `ru.crruton.mas`), а `appId` задаёт папку данных.
+- В `package.json` добавлены `copyright` и иконки установщика
+  `installerIcon`/`uninstallerIcon`. Раньше установщик брал иконку по
+  умолчанию, а в свойствах exe стоял copyright Electron.
+- `install-shortcut.ps1` ссылался на несуществующий скрипт `dist:win`;
+  теперь указывает на `npm.cmd run build`.
+- Каталог `assets/` добавлен в git: иконки окна и трея больше не теряются
+  при клонировании. `release-check/` и `.tmp-*` добавлены в `.gitignore`.
+- Иконки приложения собираются скриптом `npm.cmd run icon`: `assets/icon.ico`
+  содержит 7 кадров вместо одного, `assets/icon.png` — 256×256.
 - Удаление встречи в окне и в API v2 переносит её в корзину, а не удаляет сразу.
 - Заметки звонков по умолчанию собираются по шаблону `call`; подписи
   говорящих берутся из `speakers` записи.
@@ -116,6 +143,17 @@
 - PWA очищала историю без подтверждения.
 - Восстановление не ставило расшифровку, если у записи было задание
   другого типа.
+- Иконка приложения в панели задач и на ярлыке была размытой: `assets/icon.ico`
+  содержал единственный кадр 256×256, и Windows масштабировала его сама.
+  Теперь `scripts/make-icon.js` пишет 7 кадров: 16, 24, 32, 48, 64, 128, 256.
+- Иконка окна не находилась в собранном приложении: `assets/` не входил в
+  `files`, а `main.js` ищет `assets/icon.png`. Каталог добавлен в сборку.
+- Два конкурирующих конфига сборки: `electron-builder.yml` и секция `build` в
+  `package.json`. electron-builder читает `package.json` и игнорирует yml, из-за
+  чего правки в yml не действовали. Черновик yml переименован в
+  `electron-builder.yml.draft`.
+- Номера ADR 0006 и 0007 были заняты дважды. Живой текст и трей получили
+  номера 0026 и 0027, реестр `docs/adr/README.md` дополнен.
 
 ### Security
 

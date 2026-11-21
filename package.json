@@ -22,6 +22,7 @@
     "sidecar:test": "python -m pytest sidecar/tests -q",
     "asr:check": "python scripts/check-asr.py",
     "speech": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-speech.ps1",
+    "icon": "electron scripts/make-icon.js",
     "build:sidecar": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-sidecar.ps1",
     "build:app": "electron-builder --win nsis --publish never",
     "build": "npm run build:sidecar && npm run build:app"
@@ -36,6 +37,7 @@
   "build": {
     "appId": "ru.crruton.mas",
     "productName": "MAS",
+    "copyright": "Copyright © 2026 crruton",
     "asar": true,
     "directories": {
       "output": "release",
@@ -44,6 +46,7 @@
     "files": [
       "electron/**/*",
       "renderer/**/*",
+      "assets/**/*",
       "docs/user-guide/**/*",
       "package.json"
     ],
@@ -75,6 +78,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "MAS",
+      "installerIcon": "electron/build/icon.ico",
+      "uninstallerIcon": "electron/build/icon.ico",
       "deleteAppDataOnUninstall": false
     }
   },

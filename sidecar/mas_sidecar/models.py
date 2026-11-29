@@ -49,6 +49,26 @@ class ModelSpec:
 
 LOCAL_MODELS: tuple[ModelSpec, ...] = (
     ModelSpec(
+        id="gigaam-v4-e2e-ctc",
+        label="GigaAM-v4 CTC (локально)",
+        kind="local",
+        provider="gigaam-v4-onnx",
+        description="Новая русская модель GigaAM-v4 в ONNX. Модель по умолчанию: точнее v3 и понимает английский.",
+        size_mb=231,
+        notes="Русский и английский, пунктуация. Не требует PyTorch.",
+        extra={"variant": "ctc", "quantization": "int8"},
+    ),
+    ModelSpec(
+        id="gigaam-v4-e2e-rnnt",
+        label="GigaAM-v4 RNNT (локально)",
+        kind="local",
+        provider="gigaam-v4-onnx",
+        description="Русская модель GigaAM-v4 в ONNX. Точнее CTC на сложной речи, но медленнее.",
+        size_mb=244,
+        notes="Русский и английский, пунктуация. Не требует PyTorch.",
+        extra={"variant": "rnnt", "quantization": "int8"},
+    ),
+    ModelSpec(
         id="gigaam-v3-e2e-ctc",
         label="GigaAM-v3 CTC (локально)",
         kind="local",
@@ -202,7 +222,7 @@ API_MODELS: tuple[ModelSpec, ...] = (
 
 ALL_MODELS: tuple[ModelSpec, ...] = LOCAL_MODELS + API_MODELS
 
-DEFAULT_MODEL_ID = "gigaam-v3-e2e-ctc"
+DEFAULT_MODEL_ID = "gigaam-v4-e2e-ctc"
 
 _BY_ID = {spec.id: spec for spec in ALL_MODELS}
 

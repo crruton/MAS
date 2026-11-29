@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import io
 import os
 import sys
 import wave
@@ -21,10 +20,9 @@ sys.path.insert(0, str(ROOT / "sidecar"))
 
 os.environ.setdefault("MAS_DATA_DIR", str(ROOT / "data-live-check"))
 
-import numpy as np  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-
-from mas_sidecar.server import SAMPLE_RATE, create_app  # noqa: E402
+import numpy as np
+from fastapi.testclient import TestClient
+from mas_sidecar.server import SAMPLE_RATE, create_app
 
 WAV = ROOT / "recordings" / "test-speech.wav"
 MODEL = os.environ.get("MAS_LIVE_MODEL", "tiny")

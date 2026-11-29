@@ -131,7 +131,7 @@ Sidecar принимает только запросы с `Host` из списк
   "external_id": "mango-7781234",
   "metadata": {"direction": "inbound", "from": "+79000000000", "to": "101"},
   "speakers": {"mic": "Оператор", "system": "Клиент"},
-  "model_id": "gigaam-v3-e2e-ctc",
+  "model_id": "gigaam-v4-e2e-ctc",
   "started_at": 1763400000.0,
   "duration": 182.4,
   "error": null,
@@ -170,7 +170,7 @@ Sidecar принимает только запросы с `Host` из списк
 | `mic`, `system` | нет | два файла: два канала одной записи |
 | `channel` | нет | `system` (по умолчанию) или `mic` |
 | `title` | нет | название |
-| `model` | нет | модель, по умолчанию `gigaam-v3-e2e-ctc` |
+| `model` | нет | модель, по умолчанию `gigaam-v4-e2e-ctc` |
 | `source` | нет | `api` по умолчанию |
 | `external_id` | нет | идентификатор во внешней системе, до 200 символов |
 | `metadata` | нет | JSON-объект строкой, до 16 КБ |
@@ -424,7 +424,7 @@ def verify(secret: str, body: bytes, timestamp: str, signature: str) -> bool:
   "to": "101",
   "title": "Входящий от +7 900 000-00-00",
   "metadata": {"queue": "sales"},
-  "model": "gigaam-v3-e2e-ctc"
+  "model": "gigaam-v4-e2e-ctc"
 }
 ```
 
@@ -497,7 +497,7 @@ def verify(secret: str, body: bytes, timestamp: str, signature: str) -> bool:
 ```json
 {
   "status": "ok", "version": "0.3.0", "api": 2,
-  "model_loaded": "gigaam-v3-e2e-ctc",
+  "model_loaded": "gigaam-v4-e2e-ctc",
   "queue": {"queued": 0, "running": 1},
   "capabilities": {"webhooks": true, "events": true, "calls": true, "audiosocket": true, "ffmpeg": false}
 }

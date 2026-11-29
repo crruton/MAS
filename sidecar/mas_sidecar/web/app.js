@@ -18,7 +18,7 @@ const TOKEN_KEY = 'mas.token';
 const HISTORY_KEY = 'mas.history';
 const SAVE_KEY = 'mas.saveMeeting';
 const WARN_BEFORE_SECONDS = 120;
-const MODEL = 'gigaam-v3-e2e-ctc';
+const MODEL = 'gigaam-v4-e2e-ctc';
 const MAX_SECONDS = 15 * 60;
 const HISTORY_LIMIT = 30;
 

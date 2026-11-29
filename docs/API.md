@@ -1,7 +1,7 @@
 # Публичный API MAS
 
-Актуально на 2026-11-13. Проверено на MAS 0.2.0 с моделью
-`gigaam-v3-e2e-ctc`.
+Актуально на 2026-11-21. Проверено на MAS 0.3.0 с моделью
+`gigaam-v4-e2e-ctc`.
 
 > С версии 0.3.0 есть [API v2](API-V2.md): записи, события, вебхуки, звонки
 > и ключи с правами. API v1 работает как раньше. Ключ сервиса с правом
@@ -69,7 +69,7 @@ API=http://127.0.0.1:8765
 | `MAS_AUDIOSOCKET_HOST` | `127.0.0.1` | Адрес TCP-сервера |
 | `MAS_AUDIOSOCKET_PORT` | `9092` | Порт TCP-сервера, `0` — любой |
 | `MAS_AUDIOSOCKET_ALLOW` | — | Список разрешённых UUID через запятую |
-| `MAS_AUDIOSOCKET_MODEL` | `gigaam-v3-e2e-ctc` | Модель для звонков |
+| `MAS_AUDIOSOCKET_MODEL` | `gigaam-v4-e2e-ctc` | Модель для звонков |
 | `MAS_AUDIOSOCKET_CHANNEL` | `system` | Канал записи: `system` или `mic` |
 
 `MAS_ASR_KEEPALIVE_S=never` отключает выгрузку: модель остаётся в памяти до
@@ -112,7 +112,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8765/api/v1/health -Headers $headers
   "status": "ok",
   "service": "mas",
   "version": "0.2.0",
-  "model_loaded": "gigaam-v3-e2e-ctc",
+  "model_loaded": "gigaam-v4-e2e-ctc",
   "capabilities": {
     "http_transcribe": true,
     "websocket_stream": true,
@@ -130,13 +130,13 @@ Invoke-RestMethod -Uri http://127.0.0.1:8765/api/v1/health -Headers $headers
 
 ```json
 {
-  "default": "gigaam-v3-e2e-ctc",
+  "default": "gigaam-v4-e2e-ctc",
   "models": [
     {
-      "id": "gigaam-v3-e2e-ctc",
-      "label": "GigaAM-v3 CTC",
+      "id": "gigaam-v4-e2e-ctc",
+      "label": "GigaAM-v4 CTC",
       "kind": "local",
-      "provider": "gigaam",
+      "provider": "gigaam-v4-onnx",
       "available": true,
       "unavailable_reason": null
     }
@@ -160,7 +160,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8765/api/v1/health -Headers $headers
 | Поле | Обязательно | Значение |
 |---|---|---|
 | `file` | да | WAV или сырой PCM16 16 кГц |
-| `model` | нет | Идентификатор модели; по умолчанию `gigaam-v3-e2e-ctc` |
+| `model` | нет | Идентификатор модели; по умолчанию `gigaam-v4-e2e-ctc` |
 | `response_format` | нет | `json`, `text`, `verbose_json`, `srt`, `vtt` |
 | `language` | нет | Принимается для совместимости, не влияет |
 | `prompt` | нет | Принимается для совместимости, не влияет |
@@ -169,7 +169,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8765/api/v1/health -Headers $headers
 ```powershell
 $form = @{
   file = Get-Item .\voice.wav
-  model = 'gigaam-v3-e2e-ctc'
+  model = 'gigaam-v4-e2e-ctc'
   response_format = 'json'
 }
 Invoke-RestMethod -Uri http://127.0.0.1:8765/v1/audio/transcriptions `
@@ -186,7 +186,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8765/v1/audio/transcriptions `
   "language": "ru",
   "duration": 20.1,
   "text": "Добрый день, коллеги.",
-  "model": "gigaam-v3-e2e-ctc",
+  "model": "gigaam-v4-e2e-ctc",
   "segments": [
     {"channel": "system", "start": 0.0, "end": 2.6, "text": "Добрый день, коллеги.",
      "language": "ru", "probability": null}
@@ -208,7 +208,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8765/v1/audio/transcriptions `
 ```powershell
 $form = @{
   file = Get-Item .\voice.wav
-  model = 'gigaam-v3-e2e-ctc'
+  model = 'gigaam-v4-e2e-ctc'
   channel = 'mic'
   response_format = 'verbose_json'
 }
@@ -254,7 +254,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8765/api/v1/transcribe `
 | Параметр | По умолчанию | Значение |
 |---|---|---|
 | `token` | — | Обязателен: токен из `api-token` |
-| `model` | `gigaam-v3-e2e-ctc` | Идентификатор модели |
+| `model` | `gigaam-v4-e2e-ctc` | Идентификатор модели |
 | `channel` | `system` | `system` или `mic` |
 | `sample_rate` | `16000` | 8000–48000, звук приводится к 16 кГц |
 
@@ -267,7 +267,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8765/api/v1/transcribe `
    соединение.
 
 ```json
-{"type": "ready", "model": "gigaam-v3-e2e-ctc", "sample_rate": 16000, "channel": "mic"}
+{"type": "ready", "model": "gigaam-v4-e2e-ctc", "sample_rate": 16000, "channel": "mic"}
 {"type": "partial", "text": "Добрый день", "full_text": "Добрый день", "segments": [...]}
 {"type": "final", "text": "Добрый день, коллеги.", "segments": [...]}
 ```

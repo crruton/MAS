@@ -711,7 +711,7 @@ let droppedChunks = 0;
 
 ipcMain.handle('capture:start', async (_event, config) => {
   sampleRate = config?.sampleRate || 48000;
-  const modelId = config?.modelId || 'gigaam-v3-e2e-ctc';
+  const modelId = config?.modelId || 'gigaam-v4-e2e-ctc';
   const title = config?.title || '';
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');

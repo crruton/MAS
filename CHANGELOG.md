@@ -108,6 +108,12 @@
 
 ### Fixed
 
+- CI больше не падает на шаге `Upload installer` из-за квоты хранилища
+  артефактов. Квота на бесплатном плане — 500 МБ, один установщик занимает
+  около 171 МБ, и 20 сборок заняли 3,4 ГБ. В `build.yml` добавлен шаг
+  `Prune old installers`: он удаляет старые `MAS-installer` и оставляет
+  последний. Артефакт хранится 7 дней (`retention-days`) и не грузится на
+  `pull_request`. Добавлен `scripts/prune-artifacts.py` для ручной чистки.
 - Контейнер больше не врёт, что локальные модели доступны. `availability`
   проверяет пакеты провайдера через `importlib.util.find_spec`: в образе нет
   `onnxruntime`, `huggingface_hub`, `sentencepiece`, `onnx_asr` и

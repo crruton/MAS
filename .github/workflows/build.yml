@@ -80,6 +80,11 @@ jobs:
   build:
     needs: test
     runs-on: windows-latest
+    # Право удалять старые артефакты: квота хранилища 500 МБ, один
+    # установщик занимает около 171 МБ. Без чистки шаг Upload падает.
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
 
@@ -104,9 +109,39 @@ jobs:
       - name: Build installer
         run: npm run build:app
 
+      - name: Prune old installers
+        # На pull_request установщик не нужен: он нужен только для сборки
+        # на main, dev и теге. Так квота не тратится на каждый PR.
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $repo = "${{ github.repository }}"
+          # --slurp собирает страницы в массив: без него ConvertFrom-Json
+          # падает на склейке нескольких JSON-объектов.
+          $pages = gh api "repos/$repo/actions/artifacts" --paginate --slurp | ConvertFrom-Json
+          $items = @($pages | ForEach-Object { $_.artifacts } |
+            Where-Object { $_.name -eq 'MAS-installer' } |
+            Sort-Object created_at)
+          if ($items.Count -le 1) {
+            Write-Host "Старых артефактов нет: $($items.Count)"
+            exit 0
+          }
+          # Последний оставляем: если загрузка нового упадёт, старый останется.
+          Write-Host "Оставлен $($items[-1].id)"
+          foreach ($item in $items[0..($items.Count - 2)]) {
+            Write-Host "Удаляю артефакт $($item.id) от $($item.created_at)"
+            gh api -X DELETE "repos/$repo/actions/artifacts/$($item.id)"
+          }
+
       - name: Upload installer
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: MAS-installer
           path: release/*-setup.exe
           if-no-files-found: error
+          # Срок хранения ограничен: иначе артефакты копятся и упираются
+          # в квоту хранилища GitHub Actions.
+          retention-days: 7

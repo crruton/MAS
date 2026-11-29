@@ -108,6 +108,13 @@
 
 ### Fixed
 
+- Контейнер больше не врёт, что локальные модели доступны. `availability`
+  проверяет пакеты провайдера через `importlib.util.find_spec`: в образе нет
+  `onnxruntime`, `huggingface_hub`, `sentencepiece`, `onnx_asr` и
+  `faster_whisper`. Раньше список отвечал `available=true`, и пользователь
+  получал отказ только при расшифровке. Теперь причина видна сразу:
+  «нет пакета: onnxruntime, huggingface_hub, sentencepiece». На хосте
+  поведение не изменилось.
 - Загрузка GigaAM-v4 RNNT больше не зависает. `huggingface_hub` 2.4.0
   качает через xet и на файле `v4_rnnt_encoder.int8.onnx` (242 МБ)
   останавливается, оставляя в кэше blob 0 байт. `gigaam_v4._download`

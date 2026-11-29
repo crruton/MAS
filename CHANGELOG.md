@@ -108,6 +108,12 @@
 
 ### Fixed
 
+- Собранный sidecar находит `sentencepiece`. Модуль `gigaam_v4` импортирует
+  его внутри функции, и PyInstaller не видел зависимость. Без пакета модель
+  GigaAM-v4 RNNT падала на загрузке. В `sidecar/mas-sidecar.spec` добавлены
+  `collect_submodules("sentencepiece")` и `mas_sidecar.gigaam_v4` в
+  `hiddenimports`. Проверено на собранном `mas-sidecar.exe`: CTC даёт 80
+  сегментов на 319,75 с, RNNT — 8 сегментов на 31 с.
 - CI больше не падает на шаге `Upload installer` из-за квоты хранилища
   артефактов. Квота на бесплатном плане — 500 МБ, один установщик занимает
   около 171 МБ, и 20 сборок заняли 3,4 ГБ. В `build.yml` добавлен шаг

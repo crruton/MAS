@@ -41,6 +41,9 @@ for package in (
 
 hiddenimports += collect_submodules("uvicorn")
 hiddenimports += collect_submodules("truststore")
+# sentencepiece импортируется внутри функции в gigaam_v4 (токенизатор RNNT).
+# Без явного указания PyInstaller его не находит и модель падает на загрузке.
+hiddenimports += collect_submodules("sentencepiece")
 hiddenimports += [
     "mas_sidecar.server",
     "mas_sidecar.api",
@@ -52,6 +55,7 @@ hiddenimports += [
     "mas_sidecar.providers",
     "mas_sidecar.models",
     "mas_sidecar.types",
+    "mas_sidecar.gigaam_v4",
 ]
 
 a = Analysis(

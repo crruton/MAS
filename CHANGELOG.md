@@ -79,9 +79,38 @@
   Образ без локальных моделей, с `ffmpeg`, сервер не работает от `root`,
   данные в томе `mas-data`, порт на хосте задаётся `MAS_PUBLISH_PORT`
   (ADR 0025). Страница `docs/docker.md`.
+- GigaAM-v4 как модель по умолчанию (ADR 0028): `gigaam-v4-e2e-ctc` и
+  `gigaam-v4-e2e-rnnt` из ONNX-экспорта `ai-babai/gigaam-v4-onnx` тега
+  `v0.3.1`. Модуль `sidecar/mas_sidecar/gigaam_v4.py` читает ONNX напрямую,
+  без PyTorch. Модель понимает русский и английский. GigaAM-v3 и Whisper
+  остаются в списке. Скрипты проверки `scripts/check-gigaam-v4.py` и
+  `scripts/check-gigaam-v4-provider.py`. Тестовые данные:
+  `scripts/make-long-wav.py`, `scripts/make-speech-en.ps1`,
+  `scripts/list-voices.ps1`. Сверка повторов в длинном файле:
+  `scripts/compare-repeats.py`. Замер памяти процесса:
+  `scripts/watch-memory.py`. Часовая запись 3591,4 с расшифрована за
+  3226,8 с, 896 сегментов, пик памяти 623 МБ.
+
+### Changed
+
+- GigaAM-v4 выбирает провайдер ONNX по сборке: `CUDAExecutionProvider` или
+  `DmlExecutionProvider` идёт первым, если он есть, CPU остаётся запасным.
+  Раньше `gigaam_v4._session` жёстко задавал `CPUExecutionProvider`, и
+  GPU-сборка `onnxruntime` не давала ускорения. Функция `_providers`
+  покрыта тестами `test_providers_*`.
+- `sidecar/pyproject.toml`: `known-first-party = ["mas_sidecar"]` для ruff.
+  Без этого правила ruff считало свой пакет сторонним и требовало лишнюю
+  пустую строку в импортах.
+- `scripts/check-asr.py`, `scripts/check-live.py`, `scripts/export-openapi.py`
+  приведены к чистому ruff: убраны лишние `# noqa: E402` и неиспользуемый
+  импорт `io`. Поведение скриптов не изменилось.
 
 ### Fixed
 
+- Загрузка GigaAM-v4 RNNT больше не зависает. `huggingface_hub` 2.4.0
+  качает через xet и на файле `v4_rnnt_encoder.int8.onnx` (242 МБ)
+  останавливается, оставляя в кэше blob 0 байт. `gigaam_v4._download`
+  выставляет `HF_HUB_DISABLE_XET=1` до импорта `huggingface_hub`.
 - Встреча со сбоем обработки открывается в окне. Поле `error` у встречи —
   причина сбоя, а не отказ запроса. Раньше карточка не открывалась и
   показывался тост «Не удалось открыть встречу».
@@ -92,6 +121,11 @@
 
 ### Changed
 
+- Модель по умолчанию — `gigaam-v4-e2e-ctc` вместо `gigaam-v3-e2e-ctc`.
+  Запасные `modelId` в `electron/main.js`, `renderer/renderer.js` и
+  `sidecar/mas_sidecar/web/app.js` обновлены. Справочники `docs/API.md`,
+  `docs/API-V2.md`, `docs/ARCHITECTURE.md` и `docs/openapi-v2.json`
+  обновлены.
 - Удалён `electron-builder.yml.draft`: единственный источник конфигурации
   сборки — секция `build` в `package.json`. Черновик расходился по `appId`
   (`com.crruton.mas` против `ru.crruton.mas`), а `appId` задаёт папку данных.

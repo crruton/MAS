@@ -26,3 +26,8 @@ packages = ["mas_sidecar"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff.lint.isort]
+# Без этого списка ruff считает mas_sidecar сторонним пакетом и требует
+# пустую строку перед его импортами. Пакет свой, строка не нужна.
+known-first-party = ["mas_sidecar"]

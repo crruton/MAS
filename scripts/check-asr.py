@@ -20,8 +20,8 @@ import numpy as np
 # Пакет лежит в sidecar/, скрипт — в scripts/.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sidecar"))
 
-from mas_sidecar.models import get_model  # noqa: E402
-from mas_sidecar.providers import AsrError, create_provider  # noqa: E402
+from mas_sidecar.models import get_model
+from mas_sidecar.providers import AsrError, create_provider
 
 
 def read_wav(path: Path) -> tuple[np.ndarray, int]:

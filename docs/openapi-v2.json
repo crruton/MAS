@@ -1988,7 +1988,7 @@
           "model_id": {
             "type": "string",
             "title": "Model Id",
-            "default": "gigaam-v3-e2e-ctc"
+            "default": "gigaam-v4-e2e-ctc"
           },
           "source": {
             "type": "string",

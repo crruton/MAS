@@ -1,7 +1,8 @@
 """Провайдеры расшифровки.
 
-Один интерфейс, три реализации: GigaAM-v3 в ONNX Runtime, faster-whisper и
-облачный OpenAI-совместимый API. Выбор делает фабрика по описанию модели.
+Один интерфейс, четыре реализации: GigaAM-v4 и GigaAM-v3 в ONNX Runtime,
+faster-whisper и облачный OpenAI-совместимый API. Выбор делает фабрика по
+описанию модели.
 
 Правило деградации: провайдер не роняет приложение. Если модель не загружена
 или сеть недоступна, поднимается AsrError с понятным текстом, а вызывающий
@@ -24,6 +25,7 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
+from . import gigaam_v4
 from .models import ModelSpec
 from .types import AsrResult, AsrSegment, Channel, Word
 
@@ -378,6 +380,80 @@ class GigaAMOnnxProvider(AsrProvider):
         gc.collect()
 
 
+class GigaAMV4Provider(AsrProvider):
+    """Локальная русская расшифровка через GigaAM-v4 в ONNX Runtime.
+
+    Модель v4 вышла в ноябре 2026. Она точнее v3 и понимает английский.
+    Пакет ``onnx-asr`` v4 не поддерживает, поэтому провайдер читает готовый
+    ONNX-экспорт ``ai-babai/gigaam-v4-onnx`` напрямую. PyTorch не нужен.
+
+    Два варианта в ``ModelSpec.extra["variant"]``: ``ctc`` (быстрый, с
+    пунктуацией) и ``rnnt`` (точнее, с двумя головами). Длинная запись
+    режется по тишине через Silero VAD. Если VAD не загрузился, звук делится
+    на окна по 20 с.
+    """
+
+    def __init__(self, spec: ModelSpec, threads: int | None = None) -> None:
+        super().__init__(spec)
+        self.threads = threads or cpu_threads()
+        self._model: gigaam_v4.GigaAMV4Model | None = None
+
+    @property
+    def _variant(self) -> str:
+        return str(self.spec.extra.get("variant") or "ctc")
+
+    def _load(self) -> None:
+        try:
+            self._model = gigaam_v4.load_model(self._variant, self.threads)
+        except gigaam_v4.GigaAMV4Error as error:
+            raise AsrError(
+                f"Не удалось загрузить модель {self.spec.label}: {error}. "
+                "Проверьте место на диске и доступ к сети для первой загрузки."
+            ) from error
+
+    def warmup(self) -> None:
+        """Загружает веса GigaAM-v4 и VAD заранее."""
+        self._load()
+
+    def transcribe(self, samples: np.ndarray, sample_rate: int, channel: Channel) -> AsrResult:
+        started = time.monotonic()
+        self._load()
+        assert self._model is not None
+
+        try:
+            raw = self._model.segments(samples, sample_rate)
+        except gigaam_v4.GigaAMV4Error as error:
+            raise AsrError(f"Ошибка расшифровки моделью {self.spec.label}: {error}") from error
+        except Exception as error:  # noqa: BLE001
+            raise AsrError(f"Ошибка расшифровки моделью {self.spec.label}: {error}") from error
+
+        segments = [
+            AsrSegment(
+                text=text.strip(),
+                start=start,
+                end=end,
+                channel=channel,
+                language="ru",
+            )
+            for start, end, text in raw
+            if text.strip()
+        ]
+
+        return AsrResult(
+            channel=channel,
+            segments=segments,
+            language="ru",
+            model_id=self.spec.id,
+            elapsed=time.monotonic() - started,
+        )
+
+    def release(self) -> None:
+        """Убирает модель из кэша и освобождает память ONNX Runtime."""
+        gigaam_v4.release_model(self._variant, self.threads)
+        self._model = None
+        gc.collect()
+
+
 def _mean_probability(logprobs: object) -> float | None:
     """Средняя вероятность по логпробам токенов. None, если их нет."""
     if not isinstance(logprobs, (list, tuple)) or not logprobs:
@@ -506,6 +582,8 @@ def create_provider(
     if spec.kind == "local":
         if spec.provider == "gigaam-onnx":
             return GigaAMOnnxProvider(spec, threads=threads)
+        if spec.provider == "gigaam-v4-onnx":
+            return GigaAMV4Provider(spec, threads=threads)
         return FasterWhisperProvider(spec, device=device, compute_type=compute_type)
     return OpenAICompatibleProvider(
         spec,

@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "sidecar"))
 
-from mas_sidecar import __version__  # noqa: E402
-from mas_sidecar.server import create_app  # noqa: E402
+from mas_sidecar import __version__
+from mas_sidecar.server import create_app
 
 PUBLIC = ("/health", "/api/v1/", "/v1/", "/api/v2/")
 

@@ -46,20 +46,22 @@ def test_local_models_have_size():
 
 
 def test_default_model_is_gigaam():
-    """По умолчанию GigaAM: меньше памяти, чем у Whisper."""
+    """По умолчанию GigaAM-v4: меньше памяти, чем у Whisper."""
     spec = get_model(DEFAULT_MODEL_ID)
-    assert spec.provider == "gigaam-onnx"
-    assert spec.extra["onnx_model"] == "gigaam-v3-e2e-ctc"
+    assert spec.provider == "gigaam-v4-onnx"
+    assert spec.extra["variant"] == "ctc"
     assert spec.russian
 
 
 def test_create_provider_routes_by_provider():
-    """Локальная модель GigaAM идёт в ONNX-провайдер, Whisper — в свой."""
+    """GigaAM-v4, GigaAM-v3 и Whisper идут каждый в свой провайдер."""
     from mas_sidecar import providers
 
-    gigaam = providers.create_provider(get_model("gigaam-v3-e2e-rnnt"))
+    v4 = providers.create_provider(get_model("gigaam-v4-e2e-rnnt"))
+    v3 = providers.create_provider(get_model("gigaam-v3-e2e-rnnt"))
     whisper = providers.create_provider(get_model("small"))
-    assert isinstance(gigaam, providers.GigaAMOnnxProvider)
+    assert isinstance(v4, providers.GigaAMV4Provider)
+    assert isinstance(v3, providers.GigaAMOnnxProvider)
     assert isinstance(whisper, providers.FasterWhisperProvider)
 
 
@@ -140,6 +142,42 @@ def test_gigaam_release_drops_cached_model():
     provider.release()
 
     assert key not in provider._cache
+
+
+def test_gigaam_v4_maps_segments(monkeypatch):
+    """Провайдер GigaAM-v4 приводит куски модели к AsrSegment."""
+    from mas_sidecar import providers
+
+    class FakeModel:
+        def segments(self, samples, sample_rate):
+            return [(0.0, 1.5, " Привет, встреча. "), (1.5, 2.0, "   ")]
+
+    provider = providers.GigaAMV4Provider(get_model("gigaam-v4-e2e-ctc"), threads=1)
+    monkeypatch.setattr(provider, "_load", lambda: None)
+    provider._model = FakeModel()
+
+    result = provider.transcribe(np.zeros(1600, dtype=np.float32), 16000, "mic")
+
+    assert result.language == "ru"
+    assert result.model_id == "gigaam-v4-e2e-ctc"
+    assert len(result.segments) == 1
+    segment = result.segments[0]
+    assert segment.text == "Привет, встреча."
+    assert (segment.start, segment.end) == (0.0, 1.5)
+    assert segment.channel == "mic"
+
+
+def test_gigaam_v4_release_drops_cached_model():
+    """release убирает модель v4 из общего кэша."""
+    from mas_sidecar import gigaam_v4, providers
+
+    provider = providers.GigaAMV4Provider(get_model("gigaam-v4-e2e-ctc"), threads=1)
+    key = (provider._variant, provider.threads)
+    gigaam_v4._CACHE[key] = object()
+
+    provider.release()
+
+    assert key not in gigaam_v4._CACHE
 
 
 # --- Слияние каналов ---

@@ -132,7 +132,7 @@ const channels = {};
 let modelsById = new Map();
 let modelsPayload = null;
 // Модель по умолчанию приходит от sidecar. Значение ниже — запасное.
-let defaultModelId = 'gigaam-v3-e2e-ctc';
+let defaultModelId = 'gigaam-v4-e2e-ctc';
 let selectedId = null;
 let currentDetail = null;
 let settingsState = null;

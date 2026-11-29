@@ -11,7 +11,6 @@ from mas_sidecar.server import create_app
 from mas_sidecar.store import Store
 from mas_sidecar.types import AsrResult, AsrSegment, merge_channels
 
-
 # --- Реестр моделей ---
 
 def test_models_include_local_and_api():
@@ -51,6 +50,30 @@ def test_default_model_is_gigaam():
     assert spec.provider == "gigaam-v4-onnx"
     assert spec.extra["variant"] == "ctc"
     assert spec.russian
+
+
+def test_local_model_unavailable_without_package(monkeypatch):
+    """Без пакета локальная модель помечена недоступной.
+
+    Контейнер собирается без onnx-asr и faster-whisper. Раньше список
+    отвечал available=true, и пользователь получал отказ при расшифровке.
+    """
+    from mas_sidecar import models
+
+    monkeypatch.setattr(models.importlib.util, "find_spec", lambda name: None)
+    ok, reason = models.availability(get_model("gigaam-v4-e2e-ctc"))
+    assert ok is False
+    assert "нет пакета" in reason
+
+
+def test_local_model_available_with_packages(monkeypatch):
+    """С установленными пакетами локальная модель доступна."""
+    from mas_sidecar import models
+
+    monkeypatch.setattr(models.importlib.util, "find_spec", lambda name: object())
+    ok, reason = models.availability(get_model("gigaam-v4-e2e-ctc"))
+    assert ok is True
+    assert reason is None
 
 
 def test_create_provider_routes_by_provider():

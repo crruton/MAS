@@ -13,10 +13,20 @@ GET /models и строит выпадающий список. Пользова�
 
 from __future__ import annotations
 
+import importlib.util
 from dataclasses import dataclass, field
 from typing import Literal
 
 Kind = Literal["local", "api"]
+
+# Пакеты, без которых локальный провайдер не работает.
+# Контейнер собирается без них (см. sidecar/requirements-container.txt),
+# поэтому проверка нужна: иначе список врёт, что модель доступна.
+LOCAL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
+    "gigaam-v4-onnx": ("onnxruntime", "huggingface_hub", "sentencepiece"),
+    "gigaam-onnx": ("onnx_asr",),
+    "faster-whisper": ("faster_whisper",),
+}
 
 
 @dataclass(frozen=True)
@@ -248,6 +258,13 @@ def availability(spec: ModelSpec) -> tuple[bool, str | None]:
     import os
 
     if spec.kind == "local":
+        missing = [
+            name
+            for name in LOCAL_REQUIREMENTS.get(spec.provider, ())
+            if importlib.util.find_spec(name) is None
+        ]
+        if missing:
+            return False, f"нет пакета: {', '.join(missing)}"
         return True, None
     if spec.provider == "custom":
         # Свой сервер: ключ не обязателен, но адрес нужен.

@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAS — Meeting assistant</title>
+<meta name="description" content="Локальный помощник для встреч: записывает звук с микрофона и системных колонок, расшифровывает речь, разделяет говорящих, собирает заметки, хранит встречи и экспортирует их в Markdown.">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://crruton.github.io/MAS/">
+<meta property="og:type" content="website"><meta property="og:title" content="MAS — Meeting assistant"><meta property="og:description" content="Локальный помощник для встреч: записывает звук с микрофона и системных колонок, расшифровывает речь, разделяет говорящих, собирает заметки, хранит встречи и экспортирует их в Markdown.">
+<meta property="og:url" content="https://crruton.github.io/MAS/"><meta property="og:site_name" content="MAS"><meta property="og:locale" content="ru_RU">
+<meta property="og:image" content="https://opengraph.githubassets.com/1/crruton/MAS"><meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "MAS", "description": "Локальный помощник для встреч: записывает звук с микрофона и системных колонок, расшифровывает речь, разделяет говорящих, собирает заметки, хранит встречи и экспортирует их в Markdown.", "url": "https://crruton.github.io/MAS/", "codeRepository": "https://github.com/crruton/MAS", "inLanguage": "ru", "programmingLanguage": "Python", "license": "MIT", "dateModified": "2026-11-29T23:03:42Z", "author": {"@type": "Person", "name": "crruton", "url": "https://github.com/crruton"}}</script>
+<style>:root{color-scheme:light dark;--bg:#fff;--fg:#1b1f24;--mut:#57606a;--line:#d8dee4;--acc:#0b5fff;--code:#f4f6f8}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1216;--fg:#e6e9ed;--mut:#9aa4ae;--line:#2b323a;--acc:#6ea0ff;--code:#181d23}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header,main,footer{max-width:860px;margin:0 auto;padding:0 20px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:20px;padding-bottom:12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header a.brand{font-weight:700;color:var(--fg);text-decoration:none}header nav a{margin-left:14px}
+a{color:var(--acc)}.btn{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:4px 12px;text-decoration:none}
+main{padding-top:8px;padding-bottom:40px;overflow-wrap:anywhere}h1{font-size:2.1em;line-height:1.2}h2{margin-top:1.8em;border-bottom:1px solid var(--line);padding-bottom:.2em}
+pre{background:var(--code);padding:14px;border-radius:8px;overflow-x:auto;font-size:14px}code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:.9em}pre code{padding:0;background:none}
+table{border-collapse:collapse;display:block;overflow-x:auto;max-width:100%}th,td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+img{max-width:100%;height:auto}blockquote{margin:0;padding-left:16px;border-left:4px solid var(--line);color:var(--mut)}
+footer{border-top:1px solid var(--line);padding-top:16px;padding-bottom:32px;color:var(--mut);font-size:14px}footer a{margin-right:12px;white-space:nowrap}</style>
+</head>
+<body>
+<header><a class="brand" href="https://crruton.github.io/MAS/">MAS</a><nav><a class="btn" href="https://github.com/crruton/MAS">Исходный код на GitHub</a></nav></header>
+<main>
+<h1 id="mas">MAS</h1>
+<p><strong>MAS</strong> — My automated speechkit. Второе чтение аббревиатуры — <strong>My artificial
+intelligence</strong>.</p>
+<p>Локальный помощник для встреч: записывает звук с микрофона и системных
+колонок, расшифровывает речь, разделяет говорящих, собирает заметки, хранит
+встречи и экспортирует их в Markdown.</p>
+<p>Версия 0.3.0 в разработке (ветка <code>dev</code>): интеграционный API v2, телефония,
+вебхуки, новый интерфейс в стиле MAI. Выпуск 0.2.0 — MVP с установщиком Windows.</p>
+<p><img alt="Окно MAS" src="https://raw.githubusercontent.com/crruton/MAS/main/docs/review/assets/after-desktop-detail.png" /></p>
+<h2 id="_1">Зачем</h2>
+<p>Granola не работает в России: <code>api.granola.ai</code> отдаёт HTTP 451 (блокировка по
+региону). MAS решает ту же задачу без привязки к зарубежному сервису.</p>
+<p>Отличия от Granola:</p>
+<ul>
+<li>запись идёт локально, без бота в звонке;</li>
+<li>расшифровка может работать офлайн;</li>
+<li>заметки собирает любая LLM с OpenAI-совместимым API, включая локальную;</li>
+<li>данные лежат на компьютере пользователя.</li>
+</ul>
+<h2 id="_2">Возможности</h2>
+<table>
+<thead>
+<tr>
+<th>Возможность</th>
+<th>Состояние</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Запись микрофона и системного звука</td>
+<td>Работает</td>
+</tr>
+<tr>
+<td>Расшифровка локально и в облаке</td>
+<td>Работает</td>
+</tr>
+<tr>
+<td>Метки говорящих по каналу</td>
+<td>Работает</td>
+</tr>
+<tr>
+<td>Заметки через LLM</td>
+<td>Работает</td>
+</tr>
+<tr>
+<td>Список встреч и поиск</td>
+<td>Работает</td>
+</tr>
+<tr>
+<td>Экспорт Markdown</td>
+<td>Работает</td>
+</tr>
+<tr>
+<td>Фоновая расшифровка после остановки</td>
+<td>Работает</td>
+</tr>
+<tr>
+<td>Автоэкспорт в папку на рабочем столе</td>
+<td>Работает</td>
+</tr>
+<tr>
+<td>Трей и хоткей <code>Ctrl+Alt+R</code></td>
+<td>Работает</td>
+</tr>
+<tr>
+<td>Установщик без Python</td>
+<td>Собран</td>
+</tr>
+<tr>
+<td>Интеграционный API v2: записи, события, вебхуки, ключи</td>
+<td>Работает, 0.3.0</td>
+</tr>
+<tr>
+<td>Звонки: Asterisk, облачные АТС, две ноги</td>
+<td>Работает в тестах; с живой АТС не проверено</td>
+</tr>
+<tr>
+<td>Очередь заданий и восстановление после сбоя</td>
+<td>Работает, 0.3.0</td>
+</tr>
+<tr>
+<td>Запись с телефона как встреча</td>
+<td>Работает, 0.3.0</td>
+</tr>
+<tr>
+<td>Живой текст во время записи</td>
+<td>Только в API (WebSocket); в окне не реализован</td>
+</tr>
+</tbody>
+</table>
+<h2 id="_3">Установка</h2>
+<p>Установщик собирается из исходников. После сборки файл лежит в
+<code>release/MAS-0.2.0-setup.exe</code>. Артефакт не входит в репозиторий: он большой и
+игнорируется git.</p>
+<ol>
+<li>Собрать установщик по инструкции ниже или взять его из CI-артефакта.</li>
+<li>Запустить установщик.</li>
+<li>Выбрать папку установки.</li>
+<li>Запустить MAS из меню «Пуск» или с рабочего стола.</li>
+<li>Открыть «Настройки» и задать адрес LLM, модель и ключ. Этот шаг нужен
+   только для заметок. Расшифровка работает без ключа.</li>
+</ol>
+<p>Установщик не подписан. SmartScreen покажет предупреждение. Это ограничение
+текущего выпуска.</p>
+<p>Установка на чистую Windows без Python и Node.js <strong>не проверена</strong>. Проверены
+сборка, запуск, sidecar, список моделей и интерфейс на машине разработчика.</p>
+<h2 id="_4">Телефон</h2>
+<p>Sidecar отдаёт страницу записи и расшифровки сам: <code>http://127.0.0.1:8765/app/</code>
+на этом компьютере. Для iPhone нужен HTTPS, поэтому страницу открывают через
+Tailscale Funnel или Caddy. Затем «Поделиться» → «На экран Домой».</p>
+<p>Порядок, ограничения Safari и проверки — в <a href="https://github.com/crruton/MAS/blob/main/docs/MOBILE.md">docs/MOBILE.md</a>.
+Сервер без домена и без открытых портов — в
+<a href="https://github.com/crruton/MAS/blob/main/docs/deploy-linux.md">docs/deploy-linux.md</a>.</p>
+<h2 id="_5">Сборка из исходников</h2>
+<p>Нужны Windows x64, Python 3.12 и Node.js 20 или новее.</p>
+<pre><code class="language-powershell">npm.cmd install
+python -m pip install -r sidecar/requirements-dev.txt
+
+# запуск в режиме разработки
+npm.cmd start
+
+# установщик
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1
+</code></pre>
+<p>Подробности — <a href="https://github.com/crruton/MAS/blob/main/docs/RELEASE.md">Сборка и выпуск</a>.</p>
+<h2 id="_6">Настройки</h2>
+<table>
+<thead>
+<tr>
+<th>Что</th>
+<th>Где</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Настройки</td>
+<td><code>%APPDATA%\MAS\settings.json</code></td>
+</tr>
+<tr>
+<td>База и аудио</td>
+<td><code>%APPDATA%\MAS\data\</code></td>
+</tr>
+<tr>
+<td>Журнал</td>
+<td><code>%APPDATA%\MAS\mas.log</code></td>
+</tr>
+</tbody>
+</table>
+<p>Ключи LLM и ASR не коммитятся. Файл настроек в <code>.gitignore</code>.</p>
+<p>Переменные окружения sidecar:</p>
+<table>
+<thead>
+<tr>
+<th>Переменная</th>
+<th>Назначение</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MAS_LLM_BASE_URL</code></td>
+<td>адрес OpenAI-совместимого API</td>
+</tr>
+<tr>
+<td><code>MAS_LLM_MODEL</code></td>
+<td>имя модели</td>
+</tr>
+<tr>
+<td><code>MAS_LLM_API_KEY</code></td>
+<td>ключ LLM</td>
+</tr>
+<tr>
+<td><code>OPENAI_API_KEY</code></td>
+<td>запасной ключ LLM</td>
+</tr>
+<tr>
+<td><code>MAS_ASR_BASE_URL</code></td>
+<td>адрес своего ASR-сервера</td>
+</tr>
+<tr>
+<td><code>MAS_ASR_API_KEY</code></td>
+<td>ключ своего ASR-сервера</td>
+</tr>
+<tr>
+<td><code>MAS_ASR_THREADS</code></td>
+<td>потоки CPU для локальных моделей: 2 при 8 ГБ и меньше, иначе до 4</td>
+</tr>
+<tr>
+<td><code>MAS_ASR_DEVICE</code></td>
+<td>устройство Whisper, по умолчанию <code>cpu</code></td>
+</tr>
+<tr>
+<td><code>MAS_ASR_COMPUTE_TYPE</code></td>
+<td>вычисления Whisper, по умолчанию <code>int8</code></td>
+</tr>
+<tr>
+<td><code>MAS_ASR_KEEPALIVE_S</code></td>
+<td>простой модели в секундах, по умолчанию <code>120</code>; <code>never</code> — не выгружать</td>
+</tr>
+<tr>
+<td><code>MAS_ASR_PRELOAD</code></td>
+<td><code>1</code> — загрузить модель сразу после открытия порта</td>
+</tr>
+<tr>
+<td><code>MAS_DATA_DIR</code></td>
+<td>папка данных</td>
+</tr>
+<tr>
+<td><code>MAS_ALLOWED_HOSTS</code></td>
+<td>дополнительные имена сервера через запятую (Funnel, Caddy)</td>
+</tr>
+<tr>
+<td><code>MAS_FETCH_ALLOW</code></td>
+<td>хосты, с которых MAS скачивает записи по ссылке</td>
+</tr>
+</tbody>
+</table>
+<p>Все переменные API v2 — в <a href="https://github.com/crruton/MAS/blob/main/docs/API-V2.md#переменные-окружения">API-V2.md</a>.</p>
+<p>В окне настроек есть два флага. «Запускать MAS при входе в Windows» убирает
+холодный старт. «Держать модель загруженной» убирает паузу перед первой фразой.
+Замер на собранной версии: sidecar с моделью занимает 350–365 МБ рабочего
+набора и до 0,6 ГБ частной памяти. Вся оболочка с моделью — около 0,8 ГБ
+частной памяти. Процессор в простое не нагружается.</p>
+<h2 id="_7">Проверки</h2>
+<pre><code class="language-powershell">python -m pytest sidecar/tests -q
+npm.cmd run docs:check
+npm.cmd run api:schema
+node --check renderer/renderer.js
+</code></pre>
+<p>Снимки интерфейса без Electron (нужен Playwright): <code>npm.cmd run ui:shots</code>.</p>
+<h2 id="_8">Документация</h2>
+<ul>
+<li><a href="https://github.com/crruton/MAS/blob/main/docs/user-guide/README.md">Руководство пользователя</a></li>
+<li><a href="https://github.com/crruton/MAS/blob/main/docs/API-V2.md">Интеграционный API v2</a> и <a href="https://github.com/crruton/MAS/blob/main/docs/TELEPHONY.md">телефония</a></li>
+<li>
+<p><a href="https://github.com/crruton/MAS/blob/main/docs/BACKLOG.md">Бэклог</a></p>
+</li>
+<li>
+<p><a href="https://github.com/crruton/MAS/blob/main/docs/README.md">Документация</a></p>
+</li>
+<li><a href="https://github.com/crruton/MAS/blob/main/docs/ARCHITECTURE.md">Архитектура</a></li>
+<li><a href="https://github.com/crruton/MAS/blob/main/docs/STAGE-4-7.md">Этапы 4–7</a></li>
+<li><a href="https://github.com/crruton/MAS/blob/main/docs/RELEASE.md">Сборка и выпуск</a></li>
+<li><a href="https://github.com/crruton/MAS/blob/main/docs/ROADMAP.md">Дорожная карта</a></li>
+<li><a href="https://github.com/crruton/MAS/blob/main/docs/adr/README.md">ADR — решения</a></li>
+<li><a href="https://github.com/crruton/MAS/blob/main/openspec/README.md">OpenSpec</a></li>
+</ul>
+<h2 id="_9">Ограничения</h2>
+<ul>
+<li>Живой текст во время записи не реализован.</li>
+<li>Установка на чистую Windows не проверена.</li>
+<li>Подпись кода не настроена.</li>
+<li>Автообновления нет.</li>
+<li>GigaAM-v4 понимает русский и английский. Для остальных языков выберите
+  Whisper.</li>
+<li>Замер на одном компьютере: GigaAM-v4 CTC распознаёт 31 с речи за 36,0 с,
+  GigaAM-v4 RNNT — за 31,5 с, GigaAM-v3 CTC — 29 с за 16,9 с, Whisper
+  small — за 99,3 с. Пик памяти GigaAM-v3 — 377 МБ, Whisper small — 661 МБ.</li>
+<li>Запись 191 с: GigaAM-v4 CTC — 162,8 с, RNNT — 161,4 с, по 48 сегментов.</li>
+<li>Запись 320 с: CTC — 274,9 с, RNNT — 274,0 с, по 80 сегментов, все
+  10 повторов совпали.</li>
+<li>Английская речь 27 с: CTC — 23,7 с, RNNT — 25,5 с, текст верный.</li>
+<li>Запись часа не растит память sidecar: около 27 МБ. Расшифровка часовой
+  записи GigaAM-v4: 3226,8 с на 3591,4 с аудио, 896 сегментов, пик памяти
+  623 МБ, дальше около 350 МБ без роста.</li>
+<li>AudioSocket не проверен с настоящим Asterisk и Mango. Это известный риск
+  R1: см. <a href="https://github.com/crruton/MAS/blob/main/docs/SIP-INTEGRATION.md">SIP-интеграцию</a>.</li>
+<li>На машине с 6 ГБ видимой памяти Docker получает 2,84 ГиБ. Для полного
+  запаса нужен второй модуль ОЗУ.</li>
+</ul>
+<h2 id="_10">Правила проекта</h2>
+<p>Правила наследованы из MAI Code и обязательны для человека и для агента:
+<a href="https://github.com/crruton/MAS/blob/main/AGENTS.md">AGENTS.md</a>.</p>
+<p>Коротко: решение — в ADR, изменение поведения — в <code>CHANGELOG.md</code>, крупная
+задача — в <code>openspec/changes/</code>, задачи — по ASD-STE100, перед коммитом —
+<code>npm.cmd run docs:check</code>.</p>
+<h2 id="_11">Лицензия</h2>
+<p>MIT. См. <a href="https://github.com/crruton/MAS/blob/main/LICENSE">LICENSE</a>.</p>
+</main>
+<footer>Другие проекты: <a href="https://crruton.github.io/MAI/">MAI</a> <a href="https://crruton.github.io/MAN/">MAN</a> <a href="https://crruton.github.io/agentic-runners/">agentic-runners</a> <a href="https://crruton.github.io/ai_eval/">ai_eval</a> <a href="https://crruton.github.io/MAG/">MAG</a> <a href="https://crruton.github.io/MAH/">MAH</a> <a href="https://crruton.github.io/MAV/">MAV</a> <a href="https://crruton.github.io/MCP/">MCP</a> · <a href="https://github.com/crruton">github.com/crruton</a></footer>
+</body>
+</html>

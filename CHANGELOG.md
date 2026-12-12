@@ -108,6 +108,13 @@
 
 ### Fixed
 
+- В собранный sidecar попадали несовместимые библиотеки Visual C++:
+  `msvcp140.dll` 14.00 из набора `ctranslate2` и `vcruntime140*.dll` 14.29 из
+  Python. На Windows с обновлённым распространяемым пакетом VC++ загрузка
+  GigaAM-v4 падала с `0xC0000005` (`DLL load failed` до установки пакета).
+  `sidecar/mas-sidecar.spec` теперь убирает собранные CRT-библиотеки и кладёт
+  в `_internal` согласованный набор из `%SystemRoot%\System32`. Проверено:
+  расшифровка WAV проходит, процесс живёт после загрузки модели.
 - Собранный sidecar находит `sentencepiece`. Модуль `gigaam_v4` импортирует
   его внутри функции, и PyInstaller не видел зависимость. Без пакета модель
   GigaAM-v4 RNNT падала на загрузке. В `sidecar/mas-sidecar.spec` добавлены

@@ -10,6 +10,8 @@
     python -m PyInstaller --noconfirm --clean mas-sidecar.spec
 """
 
+import os
+
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 datas = [
@@ -18,6 +20,26 @@ datas = [
 ]
 binaries = []
 hiddenimports = []
+
+# Библиотеки Visual C++ приходят из разных мест: msvcp140.dll — из колеса
+# ctranslate2 (14.00), vcruntime140*.dll — из Python (14.29). В одной папке они
+# несовместимы: onnxruntime падает с 0xC0000005 при загрузке GigaAM-v4.
+# Берём согласованный набор из System32 и исключаем собранные копии.
+_CRT_DLLS = (
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "concrt140.dll",
+)
+_crt_lower = {name.lower() for name in _CRT_DLLS}
+_system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+_crt_binaries = [
+    (os.path.join(_system32, name), ".")
+    for name in _CRT_DLLS
+    if os.path.exists(os.path.join(_system32, name))
+]
 
 # faster-whisper тянет CTranslate2, tokenizers, onnxruntime и huggingface_hub.
 # onnx-asr подключает GigaAM-v3 и Silero VAD. Часть зависимостей подключается
@@ -57,6 +79,10 @@ hiddenimports += [
     "mas_sidecar.types",
     "mas_sidecar.gigaam_v4",
 ]
+
+# Убираем CRT-библиотеки, собранные из Python и колёс, и кладём системные.
+binaries = [item for item in binaries if os.path.basename(item[0]).lower() not in _crt_lower]
+binaries += _crt_binaries
 
 a = Analysis(
     ["run_sidecar.py"],
